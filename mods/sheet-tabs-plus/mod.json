@@ -1,0 +1,15 @@
+{
+  "place": "none",
+  "cloned_from": {
+    "name": "sheet-tabs",
+    "version": "0.1.20"
+  },
+  "palette": [
+    {
+      "title": "Git Sweep: Toggle Repos Panel",
+      "command": "sheet-tabs-plus.toggleRepos",
+      "group": "Git",
+      "words": "git dirty commit push status repos sweep changes"
+    }
+  ]
+}

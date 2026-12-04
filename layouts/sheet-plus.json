@@ -187,7 +187,7 @@
           "type": "block",
           "size": { "px": 46 },
           "window_drag": true,
-          "content": { "mod": "sheet-tabs" }
+          "content": { "mod": "sheet-tabs-plus" }
         },
         {
           "id": "work-body",
@@ -251,6 +251,11 @@
                           "id": "changes",
                           "type": "block",
                           "content": { "mod": "changes", "props": { "bare": true } }
+                        },
+                        {
+                          "id": "git-sweep",
+                          "type": "block",
+                          "content": { "mod": "git-sweep", "props": { "bare": true } }
                         }
                       ]
                     }
