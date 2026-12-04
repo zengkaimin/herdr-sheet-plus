@@ -7,7 +7,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, exec, layout, panes, props, run, shared, spaces, theme } from "herdr";
+import { checking, closeOverlay, exec, layout, panes, props, run, setShared, shared, spaces, theme } from "herdr";
 import { openPortInBrowser, scanDevPorts, stopPortPids } from "./ports.js";
 
 const CONCURRENCY = 6;
@@ -223,6 +223,7 @@ export default class GitSweep extends View {
 
         this.items = list;
         this.ports = detectedPorts;
+        this.publishSummary();
         if (this.expanded.size === 0) {
           const dirty = list.filter(x => x.dirty);
           if (dirty.length === 1) this.expanded.add(dirty[0].key);
@@ -232,6 +233,15 @@ export default class GitSweep extends View {
         cx.notify();
       }
     });
+  }
+
+  publishSummary() {
+    if (checking()) return;
+    const dirty = this.items.filter(x => x.needsAttention).length;
+    const ports = this.ports.length;
+    const prev = shared("repos.summary");
+    if (prev && prev.dirty === dirty && prev.ports === ports) return;
+    setShared("repos.summary", { dirty, ports, at: Date.now() });
   }
 
   refreshPortsOnly(cx) {
@@ -253,6 +263,7 @@ export default class GitSweep extends View {
         await cx.sleep(450);
         const roots = this.buildLocalRoots(spaces(), panes(), this.items);
         this.ports = await scanDevPorts(roots);
+        this.publishSummary();
       } finally {
         this.stopping.delete(item.key);
         cx.notify();
@@ -271,6 +282,7 @@ export default class GitSweep extends View {
         await cx.sleep(500);
         const roots = this.buildLocalRoots(spaces(), panes(), this.items);
         this.ports = await scanDevPorts(roots);
+        this.publishSummary();
       } finally {
         this.stopping.clear();
         cx.notify();
@@ -541,7 +553,7 @@ export default class GitSweep extends View {
       .child(
         v_flex()
           .id("repos-list")
-          .flex_1().min_h(0).px(6).pb(10).pt(2).gap(1)
+          .flex_1().min_h(0).px(6).pb(10).pt(6).gap(1)
           .overflow_y_scrollbar().mode("hover")
           // 1. Live Dev Server Ports (shown only when >= 1 local dev server is listening)
           .when(this.ports.length > 0, el => el

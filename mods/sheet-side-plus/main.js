@@ -27,7 +27,11 @@ export default class SheetSide extends View {
       }
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
+      this.agentScroll = ScrollHandle.new();
       this.lastBadge = undefined;
+      this.revealedAgent = undefined;
+      this.revealedAgentAt = -1;
+      this.lastUrgentKey = "";
     }
   }
 
@@ -129,10 +133,13 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
-      .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
+      .child(this.heading(t, narrow ? "" : h_flex().gap(6).items_center()
+          .child("Spaces")
+          .when(allSpaces.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(allSpaces.length)))))
+        .mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
         .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
-      .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
+      .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8).pb(6)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
           if (this.spaces.activeAt < 0) return;
@@ -156,14 +163,30 @@ export default class SheetSide extends View {
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+    const rows = this.agents.rows(t, narrow, cx);
+    const focusedAgent = agents().find(a => a.focused)?.address ?? null;
+    const urgentKey = this.agents.urgentKey ?? "";
+    if (!narrow) {
+      if (urgentKey && urgentKey !== this.lastUrgentKey) {
+        this.lastUrgentKey = urgentKey;
+        this.agentScroll.scroll_to_item(0);
+      } else {
+        if (!urgentKey) this.lastUrgentKey = "";
+        if ((focusedAgent !== this.revealedAgent || this.agents.activeAt !== this.revealedAgentAt) && this.agents.activeAt >= 0) {
+          this.revealedAgent = focusedAgent;
+          this.revealedAgentAt = this.agents.activeAt;
+          this.agentScroll.scroll_to_item(Math.max(0, this.agents.activeAt - 1));
+        }
+      }
+    }
     return v_flex().size_full().min_h(0).text_size(13)
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6)
         .child(h_flex().gap(4).items_center().child(activeFilterPill(t)).child(sort))))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
-        .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow, cx)))
+      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).pb(6)
+        .overflow_y_scrollbar().mode("hover").track_scroll(this.agentScroll).children(rows))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));

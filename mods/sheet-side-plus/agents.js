@@ -82,6 +82,8 @@ export class AgentList {
     this.writingPins = new Set();
     this.restoringPins = new Set();
     this.tails = new AgentTailCache(persist);
+    this.activeAt = -1;
+    this.urgentKey = "";
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
@@ -346,6 +348,13 @@ export class AgentList {
     const navOrder = groups.flatMap(g => g.members.map(({ agent }) => agent.address));
     const navIndex = new Map(navOrder.map((addr, idx) => [addr, idx]));
     setAgentOrder(navOrder);
+    this.urgentKey = groups
+      .flatMap(g => g.members)
+      .filter(({ agent: a }) => a.status === "blocked" || a.status === "done")
+      .map(({ agent: a }) => `${a.address}:${a.status}`)
+      .join(",");
+    this.activeAt = -1;
+    let cursor = 0;
 
     return groups.flatMap(({ id, spaceId, label, members, state }) => {
       const idle = state === "idle";
@@ -371,14 +380,26 @@ export class AgentList {
         .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
       const choices = helperChoices();
       const indentChild = !byPriority && id !== "pinned";
-      return [header, ...(open ? members.flatMap(({ agent: a }) => {
-        const kids = helpers.get(a.address);
-        const forced = kids.some(k => k.status === "blocked");
-        // Until the person chooses, the layout's option decides; a helper that needs you always shows.
-        const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-        return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, indentChild, navIndex.get(a.address) ?? -1),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
-      }) : [])];
+      const children = [header];
+      cursor += 1;
+      if (open) {
+        for (const { agent: a } of members) {
+          const kids = helpers.get(a.address);
+          const forced = kids.some(k => k.status === "blocked");
+          // Until the person chooses, the layout's option decides; a helper that needs you always shows.
+          const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
+          if (a.focused && this.activeAt < 0) this.activeAt = cursor;
+          children.push(this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, indentChild, navIndex.get(a.address) ?? -1));
+          cursor += 1;
+          if (!folded && kids.length) {
+            for (const k of kids) {
+              children.push(this.subRow(t, a.address, k, shown, listed, byPriority));
+              cursor += 1;
+            }
+          }
+        }
+      }
+      return children;
     });
   }
 }

@@ -258,13 +258,25 @@ export default class Tabs extends View {
     };
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     this.syncPanel(space, panel, body, enabled, cx);
-    const panelButton = (id, label, icon) => {
+    const reposSummary = shared("repos.summary");
+    const reposDot = (reposSummary?.ports ?? 0) > 0
+      ? t.done
+      : (reposSummary?.dirty ?? 0) > 0
+        ? t.blocked
+        : null;
+    const reposTip = reposSummary && ((reposSummary.dirty ?? 0) > 0 || (reposSummary.ports ?? 0) > 0)
+      ? `Repos · ${[reposSummary.dirty ? `${reposSummary.dirty} dirty` : "", reposSummary.ports ? `${reposSummary.ports} ports` : ""].filter(Boolean).join(" · ")}`
+      : "Repos";
+    const panelButton = (id, label, icon, dot = null, tip = null) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-        .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
+        .accessibility_label(label).when(!panelLabels || Boolean(tip), el => el.tooltip(tip ?? label))
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
+        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx))
+        .child(svg(icon).size(14))
+        .when(panelLabels, el => el.child(label))
+        .when(!on && Boolean(dot), el => el.child(div().size(5).rounded_full().bg(dot).flex_none()));
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
@@ -293,7 +305,7 @@ export default class Tabs extends View {
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-        .when(panelIcons, el => el.child(panelButton("git-sweep", "Repos", "mods/workspace-chrome/git-compare.svg")))
+        .when(panelIcons, el => el.child(panelButton("git-sweep", "Repos", "mods/workspace-chrome/git-compare.svg", reposDot, reposTip)))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
