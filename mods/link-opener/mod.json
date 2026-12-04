@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Preview",
+  "link_handlers": [
+    { "kind": "file", "pattern": "(?i)\\.(png|jpe?g|webp|gif|svg)$" },
+    { "kind": "file", "pattern": "(?i)\\.(tsx?|jsx?|mjs|cjs|py|rs|go|jsonc?|md|mdx|css|scss|html|toml|ya?ml|sh|zsh|sql|swift|c|cpp|h|hpp|rb|java|kt|vue|svelte|astro)$" }
+  ]
+}

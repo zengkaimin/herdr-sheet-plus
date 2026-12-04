@@ -1,5 +1,16 @@
 {
-  "layout:main-icons": {
-    "cmd-p": "mod.open:picker-icons"
+  "layout:sheet-plus": {
+    "cmd-p": "mod.open:picker-plus",
+    "cmd-shift-1": "agent.select:1",
+    "cmd-shift-2": "agent.select:2",
+    "cmd-shift-3": "agent.select:3",
+    "cmd-shift-4": "agent.select:4",
+    "cmd-shift-5": "agent.select:5",
+    "ctrl-shift-left": { "command": "tab.move", "args": { "by": -1 } },
+    "ctrl-shift-right": { "command": "tab.move", "args": { "by": 1 } },
+    "ctrl-alt-left": { "command": "pane.resize", "args": { "direction": "left", "px": 60 } },
+    "ctrl-alt-right": { "command": "pane.resize", "args": { "direction": "right", "px": 60 } },
+    "ctrl-alt-up": { "command": "pane.resize", "args": { "direction": "up", "px": 60 } },
+    "ctrl-alt-down": { "command": "pane.resize", "args": { "direction": "down", "px": 60 } }
   }
 }

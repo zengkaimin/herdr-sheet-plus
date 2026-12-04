@@ -1,38 +1,42 @@
-// Workspace spaces: stable colored avatars, worktrees under their checkout,
+// Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
 // switch, right-click for its menu, drag to reorder.
 
-import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { exists, mkdir, readFile, writeFile, readdir, unlink } from "fs/promises";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, props, keys, settings, pickFiles, nextCommand, notify, exec, hc, theme, shared, setShared, watchFolder, window, layout, appHome, home, checking } from "herdr";
-
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-// The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { exists, readdir, unlink } from "fs/promises";
+import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, appHome, home, pickFiles, notify } from "herdr";
+import { ICON_CACHE_DIR, ICON_STORAGE_KEY, cleanDir, fileExt, emptyOverrides, readOverridesRaw, writeOverridesRaw, loadIconOverrides, findIconInDir, cacheIconFromFile, iconTile } from "./icons.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
-function place(s, ps) {
+export function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
-const rowHeight = ({ tree }) => (tree ? 28 : 30);
+
+function spaceLocations(sp, ps) {
+  const spaceByTab = new Map();
+  const cwdBySpace = new Map();
+  for (const s of sp) for (const tab of s.tabs ?? []) spaceByTab.set(tab.id, s.id);
+  // Pane order decides the first live folder, even for a space with multiple tabs.
+  for (const pane of ps) {
+    const id = spaceByTab.get(pane.tab);
+    if (id && pane.cwd && !cwdBySpace.has(id)) cwdBySpace.set(id, pane.cwd);
+  }
+  const locations = sp.map(s => {
+    const machine = s.machine ?? null;
+    const cwd = cwdBySpace.get(s.id) ?? s.folder;
+    return { machine, cwd, key: JSON.stringify([machine, cwd]) };
+  });
+  return { spaceByTab, locations };
+}
 const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
 // name, or the folder holding a hidden bare repo (<project>/.bare).
@@ -57,387 +61,70 @@ async function both(a, b) {
   return done.map((d) => d.value);
 }
 
-// Project icons: auto-discovered from standard favicon/app-icon locations in each
-// space's live directory (or git repo root) and cached under ~/.config/herdr-app/space-icons/
-// so GPUI's image() can load them without triggering mod hot-reloads.
-const ICON_CACHE_DIR = "space-icons";
-const ICON_STORAGE_KEY = "spaces.icons.v1";
-const ICON_OVERRIDES_FILE = "space-icons.json";
-const MAX_ICON_BYTES = 4 * 1024 * 1024;
-const SVG_CANDIDATES = [
-  ".herdr-icon.svg",
-  "public/favicon.svg",
-  "apps/web/public/favicon.svg",
-  "apps/web/public/brand/favicon.svg",
-  "public/brand/favicon.svg",
-  "app/icon.svg",
-  "src/app/icon.svg",
-  "apps/web/src/app/icon.svg",
-  "apps/web/app/icon.svg",
-  "public/icon.svg",
-  "apps/web/public/icon.svg",
-  "static/favicon.svg",
-  "static/icon.svg",
-  "assets/favicon.svg",
-  "assets/icon.svg",
-  "public/brand/icon.svg",
-  "apps/web/public/brand/icon.svg",
-  "favicon.svg",
-  "icon.svg",
+export const PALETTE = [
+  ["ansi6", "Cyan"], ["ansi3", "Yellow"], ["ansi4", "Blue"],
+  ["ansi5", "Magenta"], ["ansi2", "Green"], ["ansi1", "Red"],
 ];
-const RASTER_CANDIDATES = [
-  ".herdr-icon.png",
-  "public/favicon.png",
-  "apps/web/public/favicon.png",
-  "public/apple-touch-icon.png",
-  "apps/web/public/apple-touch-icon.png",
-  "app/icon.png",
-  "src/app/icon.png",
-  "app/apple-icon.png",
-  "src/app/apple-icon.png",
-  "apps/web/src/app/icon.png",
-  "apps/web/app/icon.png",
-  "public/icon.png",
-  "apps/web/public/icon.png",
-  "public/android-chrome-192x192.png",
-  "apps/web/public/android-chrome-192x192.png",
-  "public/favicon-48x48.png",
-  "public/favicon-32x32.png",
-  "apps/web/public/favicon-48x48.png",
-  "apps/web/public/favicon-32x32.png",
-  "static/favicon.png",
-  "static/apple-touch-icon.png",
-  "static/icon.png",
-  "src-tauri/icons/128x128.png",
-  "src-tauri/icons/32x32.png",
-  "src-tauri/icons/icon.png",
-  "apps/native/assets/images/icon-medium.png",
-  "apps/native/assets/images/icon.png",
-  "assets/images/icon.png",
-  "assets/images/favicon.png",
-  "assets/favicon.png",
-  "assets/icon.png",
-  "build/icon.png",
-  "resources/icon.png",
-  "public/brand/favicon.png",
-  "public/brand/icon.png",
-  "apps/web/public/brand/favicon.png",
-  "apps/web/public/brand/icon.png",
-  "favicon.png",
-  "apple-touch-icon.png",
-  "icon.png",
-];
-const CONVERT_CANDIDATES = [
-  ".herdr-icon.webp",
-  ".herdr-icon.ico",
-  "public/favicon.webp",
-  "public/icon.webp",
-  "apps/web/public/favicon.webp",
-  "apps/web/public/icon.webp",
-  "public/favicon.ico",
-  "apps/web/public/favicon.ico",
-  "src/app/favicon.ico",
-  "app/favicon.ico",
-  "apps/web/src/app/favicon.ico",
-  "apps/web/app/favicon.ico",
-  "static/favicon.ico",
-  "favicon.ico",
-];
-const DIRECT_RASTER_EXTS = new Set(["png", "jpg", "jpeg"]);
-const SIPS_CONVERT_EXTS = new Set(["ico", "webp", "icns", "heic", "tiff", "tif", "bmp", "gif"]);
+export const DEFAULT_COLOR = PALETTE[0][0];
+// A colored square with the space's first letter, or its leading emoji. Theme colors can be
+// too pale under a letter, so color names map to one strong color per hue, light and dark alike.
+const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+const markMode = () => layoutOptions().space_marks ?? "icon";
+const lettersOn = () => markMode() === "letter";
+const projectIconsOn = () => markMode() === "icon";
+// The color a space shows: the swatches in its menu use the same one.
+export const markFill = (t, color) => (lettersOn() || projectIconsOn()) && STRONG[color ?? DEFAULT_COLOR] || colorFill(t, color);
 
-const cleanDir = (p) => (typeof p === "string" ? p.replace(/\/+$/, "") : "");
-
-function hashBytes(bytes) {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
-    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ b, 0x85ebca6b) >>> 0;
-  }
-  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+export function pinnedIds() {
+  const raw = shared("space.pins");
+  return Array.isArray(raw) ? raw.filter(id => typeof id === "string") : [];
 }
 
-function hashString(str) {
-  const bytes = new Uint8Array(str.length);
-  for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i) & 0xff;
-  return hashBytes(bytes);
+export function toggleSpacePin(id) {
+  const list = pinnedIds();
+  const next = list.includes(id) ? list.filter(x => x !== id) : [...list, id];
+  setShared("space.pins", next);
 }
+const luminance = hex => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const letterMark = (name, fill, size, text) => h_flex().size(size).flex_none().rounded(5).bg(fill)
+  .items_center().justify_center().text_size(text).font_bold()
+  // White on the strong colors; on a custom color, whichever of white or near-black reads better.
+  .text_color(/^#[0-9a-f]{6}$/i.test(fill) && !Object.values(STRONG).includes(fill) && luminance(fill) > 0.18 ? "#1b1b1b" : "#ffffff")
+  .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
 
-function isPng(bytes) {
-  return bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
-}
-
-// Extracts the largest embedded PNG frame from a Windows .ico container in pure JS
-// (0.1 ms, zero subprocesses) when present; returns null for classic BMP/DIB .ico files.
-function extractPngFromIco(bytes) {
-  if (isPng(bytes)) return bytes;
-  if (bytes.length < 22 || bytes[0] !== 0 || bytes[1] !== 0 || bytes[2] !== 1 || bytes[3] !== 0) return null;
-  const count = bytes[4] | (bytes[5] << 8);
-  let best = null;
-  let bestArea = -1;
-  for (let i = 0; i < count && 6 + (i + 1) * 16 <= bytes.length; i++) {
-    const e = 6 + i * 16;
-    const w = bytes[e] || 256;
-    const h = bytes[e + 1] || 256;
-    const size = (bytes[e + 8] | (bytes[e + 9] << 8) | (bytes[e + 10] << 16) | (bytes[e + 11] << 24)) >>> 0;
-    const offset = (bytes[e + 12] | (bytes[e + 13] << 8) | (bytes[e + 14] << 16) | (bytes[e + 15] << 24)) >>> 0;
-    if (!size || offset + size > bytes.length) continue;
-    const slice = bytes.subarray(offset, offset + size);
-    if (isPng(slice) && w * h > bestArea) {
-      best = slice;
-      bestArea = w * h;
-    }
-  }
-  return best;
-}
-
-function decodeUtf8(bytes) {
-  if (typeof TextDecoder !== "undefined") return new TextDecoder("utf-8").decode(bytes);
-  let s = "";
-  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-  return s;
-}
-
-function inspectSvg(bytes) {
-  const head = decodeUtf8(bytes.subarray(0, Math.min(bytes.length, 4096)));
-  if (!/<svg[\s>]/i.test(head)) return { valid: false, adaptive: false };
-  const full = bytes.length <= 4096 ? head : decodeUtf8(bytes);
-  // SVGs relying on <style> / currentColor / prefers-color-scheme can render
-  // poorly in static rasterizers; prefer a crisp sibling PNG when available.
-  const adaptive = /<style\b/i.test(full) || /currentColor/i.test(full);
-  return { valid: true, adaptive };
-}
-
-function fileExt(path) {
-  const m = /\.([a-z0-9]+)$/i.exec(path);
-  return m ? m[1].toLowerCase() : "png";
-}
-
-async function cacheIconBytes(bytes, ext) {
-  const baseDir = cleanDir(appHome());
-  const cacheDir = `${baseDir}/${ICON_CACHE_DIR}`;
-  await mkdir(cacheDir, { recursive: true });
-  const rel = `${ICON_CACHE_DIR}/${hashBytes(bytes)}.${ext}`;
-  const abs = `${baseDir}/${rel}`;
-  if (!(await exists(abs))) await writeFile(abs, bytes);
-  return rel;
-}
-
-async function convertWithSips(srcAbs, hashHex) {
-  if (window()?.platform && window()?.platform !== "macos") return null;
-  const baseDir = cleanDir(appHome());
-  const cacheDir = `${baseDir}/${ICON_CACHE_DIR}`;
-  const rel = `${ICON_CACHE_DIR}/${hashHex}.png`;
-  const destAbs = `${baseDir}/${rel}`;
-  if (await exists(destAbs)) return rel;
-  await mkdir(cacheDir, { recursive: true });
-  try {
-    const r = await exec("/usr/bin/sips", ["-s", "format", "png", "-Z", "128", srcAbs, "--out", destAbs]);
-    if (r.code === 0 && (await exists(destAbs))) return rel;
-  } catch {}
-  return null;
-}
-
-async function cacheIconFromFile(abs, ext) {
-  const userHome = cleanDir(home());
-  if (abs.startsWith(`${userHome}/`)) {
-    try {
-      if (!(await exists(abs))) return null;
-      const bytes = await readFile(abs);
-      if (!bytes.length || bytes.length > MAX_ICON_BYTES) return null;
-      if (ext === "svg") {
-        return inspectSvg(bytes).valid ? await cacheIconBytes(bytes, "svg") : null;
-      }
-      if (ext === "ico") {
-        const embedded = extractPngFromIco(bytes);
-        if (embedded) return await cacheIconBytes(embedded, "png");
-        return await convertWithSips(abs, hashBytes(bytes));
-      }
-      if (DIRECT_RASTER_EXTS.has(ext)) return await cacheIconBytes(bytes, ext === "jpeg" ? "jpg" : ext);
-      if (SIPS_CONVERT_EXTS.has(ext)) return await convertWithSips(abs, hashBytes(bytes));
-      return await cacheIconBytes(bytes, ext);
-    } catch {
-      return null;
-    }
-  }
-  // Picked files outside $HOME (e.g. /Applications or mounted volumes): convert via sips.
-  if (ext === "svg") return null;
-  return await convertWithSips(abs, hashString(`${abs}:${Date.now()}`));
-}
-
-async function resolveIconSpec(spec) {
-  if (spec === null || spec === false || spec === "") return false;
-  if (typeof spec !== "string") return null;
-  const userHome = cleanDir(home());
-  const cfgHome = cleanDir(appHome());
-  if (!spec.startsWith("/") && !spec.startsWith("~/")) {
-    const rel = spec.replace(/^\/+/, "");
-    try {
-      if (await exists(`${cfgHome}/${rel}`)) return rel;
-    } catch {}
-    return null;
-  }
-  const abs = spec.startsWith("~/") ? `${userHome}/${spec.slice(2)}` : spec;
-  return await cacheIconFromFile(abs, fileExt(abs));
-}
-
-async function findIconInDir(dir) {
-  const root = cleanDir(dir);
-  const userHome = cleanDir(home());
-  if (!root || root === userHome || !root.startsWith(`${userHome}/`)) return null;
-  let fallbackSvg = null;
-  for (const rel of SVG_CANDIDATES) {
-    const abs = `${root}/${rel}`;
-    try {
-      if (!(await exists(abs))) continue;
-      const bytes = await readFile(abs);
-      if (!bytes.length || bytes.length > MAX_ICON_BYTES) continue;
-      const check = inspectSvg(bytes);
-      if (!check.valid) continue;
-      if (!check.adaptive) return await cacheIconBytes(bytes, "svg");
-      fallbackSvg ??= bytes;
-    } catch {}
-  }
-  for (const rel of RASTER_CANDIDATES) {
-    const abs = `${root}/${rel}`;
-    try {
-      if (!(await exists(abs))) continue;
-      const bytes = await readFile(abs);
-      if (!bytes.length || bytes.length > MAX_ICON_BYTES) continue;
-      return await cacheIconBytes(bytes, fileExt(rel));
-    } catch {}
-  }
-  if (fallbackSvg) return await cacheIconBytes(fallbackSvg, "svg");
-  for (const rel of CONVERT_CANDIDATES) {
-    const abs = `${root}/${rel}`;
-    try {
-      if (!(await exists(abs))) continue;
-      const converted = await cacheIconFromFile(abs, fileExt(rel));
-      if (converted) return converted;
-    } catch {}
-  }
-  return null;
-}
-
-const emptyOverrides = () => ({ bySpace: {}, byName: {}, byFolder: {} });
-
-async function readOverridesRaw() {
-  const abs = `${cleanDir(appHome())}/${ICON_OVERRIDES_FILE}`;
-  try {
-    if (!(await exists(abs))) return emptyOverrides();
-    const raw = JSON.parse(await readFile(abs, "utf8"));
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyOverrides();
-    if ("bySpace" in raw || "byName" in raw || "byFolder" in raw) {
-      return {
-        bySpace: raw.bySpace && typeof raw.bySpace === "object" ? { ...raw.bySpace } : {},
-        byName: raw.byName && typeof raw.byName === "object" ? { ...raw.byName } : {},
-        byFolder: raw.byFolder && typeof raw.byFolder === "object" ? { ...raw.byFolder } : {},
-      };
-    }
-    const doc = emptyOverrides();
-    for (const [k, v] of Object.entries(raw)) {
-      if (k.startsWith("sp") && /^sp[0-9a-f]{20,}$/i.test(k)) doc.bySpace[k] = v;
-      else if (k.startsWith("/") || k.startsWith("~/")) doc.byFolder[k] = v;
-      else doc.byName[k] = v;
-    }
-    return doc;
-  } catch {
-    return emptyOverrides();
-  }
-}
-
-async function writeOverridesRaw(doc) {
-  const abs = `${cleanDir(appHome())}/${ICON_OVERRIDES_FILE}`;
-  const out = {};
-  if (Object.keys(doc.bySpace ?? {}).length) out.bySpace = doc.bySpace;
-  if (Object.keys(doc.byName ?? {}).length) out.byName = doc.byName;
-  if (Object.keys(doc.byFolder ?? {}).length) out.byFolder = doc.byFolder;
-  if (!Object.keys(out).length) {
-    try { if (await exists(abs)) await unlink(abs); } catch {}
-    return;
-  }
-  await writeFile(abs, `${JSON.stringify(out, null, 2)}\n`);
-}
-
-async function loadIconOverrides() {
-  const doc = await readOverridesRaw();
-  const out = emptyOverrides();
-  const userHome = cleanDir(home());
-  for (const [k, v] of Object.entries(doc.bySpace)) {
-    const resolved = await resolveIconSpec(v);
-    if (resolved !== null) out.bySpace[k] = resolved;
-  }
-  for (const [k, v] of Object.entries(doc.byName)) {
-    const resolved = await resolveIconSpec(v);
-    if (resolved !== null) out.byName[k] = resolved;
-  }
-  for (const [k, v] of Object.entries(doc.byFolder)) {
-    const norm = cleanDir(k.startsWith("~/") ? `${userHome}/${k.slice(2)}` : k);
-    const resolved = await resolveIconSpec(v);
-    if (resolved !== null) out.byFolder[norm] = resolved;
-  }
-  return out;
-}
-
-// Space checkout kind for the right-click context menu ("main", "linked", or null).
-async function spaceCheckout(folder, on) {
-  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
-  const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
-  if (top.code !== 0 || common.code !== 0) return null;
-  return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
-}
-
-function menuShortcut(name, args) {
-  const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
-  return k ? k.keys : "";
-}
-
-// What a stored color name looks like on an avatar (the same in every mod
-// that draws space avatars): one strong color per hue, light and dark alike.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const colorFill = (t, color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)
+  ? color : t[color ?? DEFAULT_COLOR] ?? t[DEFAULT_COLOR];
 
 // Keep the whole leading emoji in the avatar (same rule in spaces and picker).
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
 
 // A space speaks up only when something in it needs you.
-export function glyph(status) {
+function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
 
-export function tone(t, status) {
+function tone(t, status) {
   return t[status] ?? t.unknown;
 }
 
-export default class Spaces extends View {
-  init(_props, cx) {
-    if (props()?.spaceMenu) {
-      this.menuAt = 0;
-      this.menuGit = null;
-      this.menuHandle = cx.focus_handle();
-      this.menuHandle.focus();
-      if (checking()) return;
-      const space = spaces().find((s) => s.id === props()?.spaceMenu);
-      const folder = space && place(space, panes());
-      if (folder) {
-        cx.spawn(async (cx) => {
-          this.menuGit = await spaceCheckout(folder, space.machine).catch(() => null);
-          cx.notify();
-        });
-      }
-      return;
-    }
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked, top }, null: not a repo
-    this.checked = {}; // where() -> when it was last looked at
-    this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
-    this.pending = new Set(); // where()s to look at next
+export async function coreMachines() {
+  const result = await hc(["machine", "ls", "--json"]);
+  return result.code === 0 ? (JSON.parse(result.stdout).machines ?? []).filter(m => !m.temporary) : null;
+}
+
+export class SpaceList {
+  constructor(cx, persist) {
+    this.persist = persist;
+    this.git = {}; // location key -> { name, branch, ahead, behind, repo, linked, top }, null: not a repo
+    this.checked = {}; // location key -> when it was last looked at
+    this.unsure = new Set(); // locations git couldn't answer for (a machine away)
+    this.pending = new Set(); // locations to look at next
     this.icons = {}; // normalized dir -> cached relative path under appHome(), or null
     this.iconChecked = {}; // normalized dir -> timestamp when last scanned on disk
     this.iconPending = new Set(); // normalized dirs queued for icon scan
@@ -448,7 +135,7 @@ export default class Spaces extends View {
     this.handledActionAt = 0;
     this.busy = {}; // pane -> an agent working or a program in front of its shell
     this.ready = {}; // machine -> its layout was readable at the last look
-    this.at = {}; // space -> its where() at the last look
+    this.at = {}; // space -> its location key at the last look
     this.watching = new Map(); // local repos' pending folder watches
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
@@ -456,9 +143,9 @@ export default class Spaces extends View {
     this.born = {};
     this.pressed = null;
     this.over = null;
-    this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
+    this.machinesLoaded = false;
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
       if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting)) this.reconnecting = {};
@@ -474,25 +161,21 @@ export default class Spaces extends View {
     const initialDirs = this.dueIcons(Date.now(), spaces(), panes());
     if (initialDirs.size) this.refreshIcons(initialDirs, cx);
     this.refreshMachines(cx);
-    cx.timer.every(15000, cx => this.refreshMachines(cx));
+    cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
     // Refresh only when the refs could have changed (see `due`).
-    cx.timer.every(250, (cx) => this.checkNew(cx));
-    // Run a one-shot cache cleanup after startup git & icon scans have settled.
-    cx.timer.after(6000, (cx) => this.gcIcons(cx));
-    cx.spawn(async (cx) => {
-      for (;;) {
-        const cmd = await nextCommand();
-        if (cmd === "iconAction") this.consumeIconAction(cx);
-      }
-    });
+    cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
+    cx.timer.after(6000, cx => this.gcIcons(cx));
+  }
+
+  save(key, value) {
+    if (this.persist) localStorage.setItem(key, JSON.stringify(value));
   }
 
   checkNew(cx) {
     const now = Date.now();
-    const sp = spaces();
-    const ps = panes();
+    const sp = spaces(), ms = machines(), ps = panes();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
-    const due = this.due(now, sp, ps);
+    const due = this.due(now, sp, ps, ms);
     if (due.size) this.refreshGit(due, cx);
     if (!checking()) {
       this.consumeIconAction(cx);
@@ -500,7 +183,7 @@ export default class Spaces extends View {
       if (iconDue.size) this.refreshIcons(iconDue, cx);
       if (window()?.active && now - this.overridesChecked > FALLBACK) this.refreshOverrides(cx);
     }
-    if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
+    if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now, ms)) cx.notify();
   }
 
   consumeIconAction(cx) {
@@ -519,7 +202,8 @@ export default class Spaces extends View {
       const w = sp.find((s) => s.id === spaceId);
       if (!w) return;
       const dir = cleanDir(place(w, ps));
-      const g = this.git[where(w, ps)] ?? null;
+      const key = JSON.stringify([w.machine ?? null, dir || w.folder]);
+      const g = this.git[key] ?? null;
       const top = cleanDir(g?.top);
       const orig = cleanDir(w.folder);
       const userHome = cleanDir(home());
@@ -567,14 +251,14 @@ export default class Spaces extends View {
     if (checking()) return;
     cx.spawn(async () => {
       try {
-        const sp = spaces();
-        const ps = panes();
+        const sp = spaces(), ps = panes();
         const activeDirs = new Set();
         for (const s of sp) {
           if (s.machine) continue;
           const cwd = cleanDir(place(s, ps));
           if (cwd) activeDirs.add(cwd);
-          const top = cleanDir(this.git[where(s, ps)]?.top);
+          const key = JSON.stringify([null, cwd || s.folder]);
+          const top = cleanDir(this.git[key]?.top);
           if (top) activeDirs.add(top);
           const orig = cleanDir(s.folder);
           if (orig) activeDirs.add(orig);
@@ -587,15 +271,13 @@ export default class Spaces extends View {
             prunedMap = true;
           }
         }
-        if (prunedMap) {
+        if (prunedMap && this.persist) {
           const persist = Object.fromEntries(Object.entries(this.icons).filter(([, v]) => typeof v === "string"));
           localStorage.setItem(ICON_STORAGE_KEY, JSON.stringify(persist));
         }
         const referenced = new Set();
         const addRef = (val) => {
-          if (typeof val === "string" && val.startsWith(`${ICON_CACHE_DIR}/`)) {
-            referenced.add(val.slice(ICON_CACHE_DIR.length + 1));
-          }
+          if (typeof val === "string" && val.startsWith(`${ICON_CACHE_DIR}/`)) referenced.add(val.slice(ICON_CACHE_DIR.length + 1));
         };
         Object.values(this.icons).forEach(addRef);
         Object.values(this.overrides.bySpace ?? {}).forEach(addRef);
@@ -603,8 +285,7 @@ export default class Spaces extends View {
         Object.values(this.overrides.byFolder ?? {}).forEach(addRef);
         const cacheAbs = `${cleanDir(appHome())}/${ICON_CACHE_DIR}`;
         if (!(await exists(cacheAbs))) return;
-        const files = await readdir(cacheAbs);
-        for (const f of files) {
+        for (const f of await readdir(cacheAbs)) {
           if (!referenced.has(f)) {
             try { await unlink(`${cacheAbs}/${f}`); } catch {}
           }
@@ -620,7 +301,8 @@ export default class Spaces extends View {
       if (s.machine) continue;
       const cwd = cleanDir(place(s, ps));
       if (cwd) dirs.add(cwd);
-      const top = cleanDir(this.git[where(s, ps)]?.top);
+      const key = JSON.stringify([null, cwd || s.folder]);
+      const top = cleanDir(this.git[key]?.top);
       if (top) dirs.add(top);
     }
     const due = new Set();
@@ -670,10 +352,12 @@ export default class Spaces extends View {
         }));
       }
       if (changed) {
-        try {
-          const persist = Object.fromEntries(Object.entries(this.icons).filter(([, v]) => typeof v === "string"));
-          localStorage.setItem(ICON_STORAGE_KEY, JSON.stringify(persist));
-        } catch {}
+        if (this.persist) {
+          try {
+            const persist = Object.fromEntries(Object.entries(this.icons).filter(([, v]) => typeof v === "string"));
+            localStorage.setItem(ICON_STORAGE_KEY, JSON.stringify(persist));
+          } catch {}
+        }
         cx.notify();
       }
       this.iconRefreshing = false;
@@ -714,11 +398,13 @@ export default class Spaces extends View {
   // Places whose git could have changed: new ones (a new space, a cd), where a
   // command or an agent's turn just ended (a checkout, a commit, edits), those on
   // a machine that is back, and repos in view whose fallback is due.
-  due(now, sp, ps) {
+  due(now, sp, ps, ms) {
     // Moved there: what it knew of that place may be old.
-    const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
-    const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
+    const { spaceByTab, locations } = spaceLocations(sp, ps);
+    const at = Object.fromEntries(sp.map((s, i) => [s.id, locations[i].key]));
+    const placeByKey = new Map();
+    for (const loc of locations) if (loc.cwd) placeByKey.set(loc.key, loc.machine);
+    const keys = new Set(placeByKey.keys());
     for (const k of Object.keys(this.git)) if (!keys.has(k)) {
       delete this.git[k];
       delete this.checked[k];
@@ -732,25 +418,25 @@ export default class Spaces extends View {
     const due = new Set([...keys].filter((k) => !(k in this.git)));
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
-    const spaceOf = {};
-    for (const s of sp) for (const t of s.tabs ?? []) spaceOf[t.id] = s;
     const busy = {};
     for (const p of ps) {
-      if (!p.terminal || !spaceOf[p.tab]) continue;
+      const space = spaceByTab.get(p.tab);
+      if (!p.terminal || !space) continue;
       busy[p.pane] = p.status === "working" || !(p.program?.shell || p.program?.agent);
-      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[spaceOf[p.tab].id], keys).forEach((k) => due.add(k));
+      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[space], keys).forEach((k) => due.add(k));
     }
     this.busy = busy;
-    for (const m of machines()) {
+    const returned = new Set();
+    for (const m of ms) {
       const ready = m.layout === "ready";
-      if (ready && this.ready[m.name] === false) for (const k of keys) if (JSON.parse(k)[0] === m.name) due.add(k);
+      if (ready && this.ready[m.name] === false) returned.add(m.name);
       this.ready[m.name] = ready;
     }
-    if (window()?.active) {
-      for (const k of keys) {
-        const asks = this.git[k] || this.unsure.has(k);
-        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
-      }
+    const active = window()?.active;
+    for (const [key, machine] of placeByKey) {
+      if (returned.has(machine)) due.add(key);
+      if (active && (this.git[key] || this.unsure.has(key)) && !this.folded.has(machine)
+        && now - (this.checked[key] ?? 0) > FALLBACK) due.add(key);
     }
     return due;
   }
@@ -763,7 +449,22 @@ export default class Spaces extends View {
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      try {
+        const known = await coreMachines();
+        if (known) {
+          this.machines = known;
+          this.machinesLoaded = true;
+          // Another version may have re-paired the machine while this store was inactive.
+          let repaired = false;
+          for (const machine of known) {
+            if (machine.state !== "connected" || !Object.hasOwn(this.reconnecting, machine.name)) continue;
+            if (this.reconnecting[machine.name].busy) continue;
+            delete this.reconnecting[machine.name];
+            repaired = true;
+          }
+          if (repaired) this.save("machines.reconnecting", this.reconnecting);
+        }
+      } catch {}
       cx.notify();
     });
   }
@@ -778,7 +479,7 @@ export default class Spaces extends View {
     const state = this.reconnecting[name] ??= { machine, removed: false };
     state.busy = true;
     state.error = null;
-    localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+    this.save("machines.reconnecting", this.reconnecting);
     cx.notify();
     cx.spawn(async cx => {
       try {
@@ -793,7 +494,7 @@ export default class Spaces extends View {
         if (!state.removed) {
           await ask(["machine", "rm", name]);
           state.removed = true;
-          localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+          this.save("machines.reconnecting", this.reconnecting);
         }
         const args = ["machine", "add"];
         if (machine.via) args.push("--via", machine.target);
@@ -803,13 +504,13 @@ export default class Spaces extends View {
         if (machine.temporary) args.push("--temp");
         await ask(args);
         this.folded.delete(name);
-        localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+        this.save("machines.folded", [...this.folded]);
         delete this.reconnecting[name];
       } catch (e) {
         state.error = String(e.message ?? e);
         state.busy = false;
       }
-      localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+      this.save("machines.reconnecting", this.reconnecting);
       this.refreshMachines(cx);
       cx.notify();
     });
@@ -901,52 +602,62 @@ export default class Spaces extends View {
   menu(w) {
     const ps = panes();
     const cwd = place(w, ps);
-    const g = this.git[where(w, ps)] ?? null;
+    const key = JSON.stringify([w.machine ?? null, cwd]);
+    const g = this.git[key] ?? null;
     const hasOverride = this.hasSpaceOverride(w, cwd, g);
     const hasAutoIcon = Boolean(this.autoSpaceIcon(w, cwd, g));
+    const pinned = pinnedIds().includes(w.id);
     openOverlay({
-      mod: "spaces-icons",
+      mod: "sheet-side-plus",
       kind: "popup",
-      width: 200,
-      height: 320,
-      props: { spaceMenu: w.id, hasOverride, hasAutoIcon },
+      width: 216,
+      height: 360,
+      props: { menu: "space", space: w.id, hasOverride, hasAutoIcon, pinned },
     });
   }
 
-  orderingDue(now) {
+  orderingDue(now, ms) {
     return this.ordering && now - this.ordering.at >= 1000
-      && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
+      && this.ordering.machines.every(name => ms.some(m => m.name === name && m.layout === "ready"));
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered() {
-    const sp = spaces(), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
-    for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
+  ordered(sp, ms) {
+    const { locations } = spaceLocations(sp, panes());
+    const now = Date.now();
+    const pins = new Set(pinnedIds());
     const list = sp.map((w, i) => {
-      const g = this.git[where(w, ps)] ?? null;
-      return { w, i, g, icon: this.spaceIcon(w, place(w, ps), g) };
+      const key = locations[i].key;
+      const g = this.git[key] ?? null;
+      if (!this.shown.has(w.id) && (key in this.git || now - (this.born[w.id] ??= now) > 1500))
+        this.shown.add(w.id);
+      return { w, i, g, icon: this.spaceIcon(w, locations[i].cwd, g), pinned: pins.has(w.id) };
     });
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    const worktrees = new Map();
+    for (const r of list) {
+      if (!nested(r)) continue;
+      if (!worktrees.has(r.g.repo)) worktrees.set(r.g.repo, []);
+      worktrees.get(r.g.repo).push({ ...r, tree: true });
+    }
     const out = [];
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
-      out.push({ ...r, tree: null });
+      out.push({ ...r, tree: false });
       if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
       placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+      for (const k of worktrees.get(r.g.repo) ?? []) out.push(k);
     }
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
     const target = out.map(r => r.w.id);
-    const key = JSON.stringify([order, target, machines()]);
+    const key = JSON.stringify([order, target, ms]);
     if (order.every((id, i) => id === target[i])) {
       this.ordering = null;
-    } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
+    } else if (this.ordering?.key !== key || this.orderingDue(now, ms)) {
       const moved = new Set();
       this.ordering = { key, at: Date.now(), machines: [] };
       for (let i = 0; i < out.length; i++) {
@@ -958,22 +669,50 @@ export default class Spaces extends View {
       }
       this.ordering.machines = [...moved];
     }
-    return out.filter(r => this.shown.has(r.w.id));
+    return this.sortPinned(out.filter(r => this.shown.has(r.w.id)));
+  }
+
+  // Lift pinned spaces (with any nested worktrees attached) to the top of each machine block
+  // purely for display, without mutating core space order when unpinning.
+  sortPinned(rows) {
+    const clusters = [];
+    for (const r of rows) {
+      if (!r.tree || !clusters.length) clusters.push([r]);
+      else clusters[clusters.length - 1].push(r);
+    }
+    const pinned = clusters.filter(c => c[0].pinned);
+    if (!pinned.length) return rows;
+    const byMachine = new Map();
+    for (const c of clusters) {
+      const m = c[0].w.machine ?? null;
+      if (!byMachine.has(m)) byMachine.set(m, { pinned: [], rest: [] });
+      byMachine.get(m)[c[0].pinned ? "pinned" : "rest"].push(c);
+    }
+    const result = [];
+    for (const { pinned: p, rest } of byMachine.values()) {
+      for (const c of p) result.push(...c);
+      for (const c of rest) result.push(...c);
+    }
+    return result;
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+  grouped(t, collapsed, sp, ms, colors) {
+    const rows = this.ordered(sp, ms);
+    const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
+    const draw = r => {
+      const fill = markFill(t, colors[r.w.id]);
+      return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
+    };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
     let before = 0;
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
-      const layout = machines().find(k => k.name === m)?.layout;
+      const layout = ms.find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
-        || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
+        || sp.some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
@@ -998,7 +737,7 @@ export default class Spaces extends View {
         .on_click((_e, cx) => {
           if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
           folded ? this.folded.delete(m) : this.folded.add(m);
-          localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+          this.save("machines.folded", [...this.folded]);
           cx.notify();
         })
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
@@ -1068,53 +807,25 @@ export default class Spaces extends View {
       .items_center()
       .text_size(11.5)
       .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
-      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(Boolean(where), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip(where).child(where)))
+      .when(g.ahead > 0, (el) => el.child(div().flex_none().child(`\u2191${g.ahead}`)))
+      .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
 
-  iconTile(icon, t) {
-    const ring = settings()?.dark ? "#ffffff22" : "#00000018";
-    return div()
-      .relative()
-      .size(18)
-      .flex_none()
-      .rounded(5)
-      .overflow_hidden()
-      .bg(t.surface)
-      .child(image(icon).size(18).rounded(5))
-      .child(div().absolute().top(0).left(0).size(18).rounded(5).border_1().border_color(ring));
-  }
-
-  avatar(w, icon, fill, t) {
-    if (icon) return this.iconTile(icon, t);
-    return h_flex()
-      .size(18)
-      .flex_none()
-      .rounded(5)
-      .bg(fill)
-      .items_center()
-      .justify_center()
-      .text_size(10.5)
-      .font_bold()
-      .text_color("#ffffff")
-      .child(spaceAvatar(w.name));
-  }
-
-  row({ w, i, g, tree, icon }, t) {
+  row({ w, i, g, tree, icon, pinned }, t, fill, fromIndex, sp) {
     const on = w.active;
-    const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
-    const colors = shared("space.colors") ?? {};
-    const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const emoji = EMOJI.exec(w.name)?.[0];
+    const mode = markMode();
+    const showProjectIcon = mode === "icon" && Boolean(icon);
+    const showLetter = mode === "letter" || (mode === "icon" && !icon);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
       .px(8)
-      .h(rowHeight({ tree }))
+      .h(tree ? 28 : 30)
       .flex_none()
       .justify_center()
-      .rounded(8)
+      .rounded(7)
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
@@ -1128,9 +839,10 @@ export default class Spaces extends View {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
-        const source = spaces().find(s => s.id === this.pressed);
+        if (this.pressed === null) return;
+        const source = sp.find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.pressed !== null && this.over !== over) {
+        if (this.over !== over) {
           this.over = over;
           cx.notify();
         }
@@ -1152,13 +864,26 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(this.avatar(w, icon, fill, t)))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .when(!tree && showProjectIcon, el => el.child(iconTile(icon, 18, 5, t)))
+          .when(!tree && showLetter, el => el.child(letterMark(w.name, fill, 18, 10.5)))
+          .when(!tree && !showProjectIcon && !showLetter, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
+            .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree && !showProjectIcon ? w.name.slice(emoji.length).trimStart() : w.name))
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(Boolean(pinned) && !tree, el => el.child(
+            div().id(`unpin-${w.id}`).p(2).rounded(4).flex_none().text_color(t.dim).opacity(0.7)
+              .hover(s => s.opacity(1).bg(t.hover).text_color(t.foreground)).cursor_pointer()
+              .tooltip("Pinned · click to unpin")
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { cx.stop_propagation(); toggleSpacePin(w.id); cx.notify(); })
+              .child(svg("mods/workspace-chrome/pin.svg").size(11)),
+          )),
       );
   }
 
-  compact({ w, i, icon }, t) {
+  compact({ w, icon }, t, fill) {
+    const emoji = EMOJI.exec(w.name)?.[0];
+    const mode = markMode();
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -1167,151 +892,61 @@ export default class Spaces extends View {
       .rounded(6)
       .justify_center()
       .items_center()
-      .tooltip(w.name)
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .when(Boolean(icon), el => el.child(this.iconTile(icon, t)))
-      .when(!icon, el => el.child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1))))
-      .child(div().absolute().right(icon ? 3 : 5).text_color(tone(t, w.status)).child(glyph(w.status))));
-  }
-
-  spaceMenuItems() {
-    const p = props() ?? {};
-    const id = p.spaceMenu;
-    return [
-      { label: "Rename", icon: "mods/workspace-chrome/square-pen.svg", kind: "cmd", command: "space.rename", args: { id } },
-      { label: "Set icon…", icon: "mods/spaces-icons/image.svg", kind: "icon", action: "pick" },
-      ...(p.hasOverride
-        ? [{ label: "Reset icon", icon: "mods/spaces-icons/rotate-ccw.svg", kind: "icon", action: "reset" }]
-        : p.hasAutoIcon
-          ? [{ label: "Hide icon", icon: "mods/spaces-icons/eye-off.svg", kind: "icon", action: "hide" }]
-          : []),
-      ...(this.menuGit
-        ? [
-            { label: "New worktree", icon: "mods/workspace-chrome/git-branch.svg", kind: "worktree", args: { space: id, action: "new" }, sep: true },
-            { label: "Open worktree", icon: "mods/workspace-chrome/git-branch.svg", kind: "worktree", args: { space: id, action: "open" } },
-          ]
-        : []),
-      ...(this.menuGit === "linked"
-        ? [{ label: "Remove worktree", icon: "mods/workspace-chrome/git-branch.svg", kind: "worktree", args: { space: id, action: "remove" } }]
-        : []),
-      { label: "Close", icon: "mods/workspace-chrome/x.svg", kind: "cmd", command: "space.close", args: { id }, sep: true },
-    ];
-  }
-
-  chooseMenuItem(it) {
-    if (!it) return;
-    const p = props() ?? {};
-    closeOverlay(p.overlay);
-    if (it.kind === "icon") {
-      setShared("spaces.iconAction", { spaceId: p.spaceMenu, action: it.action, at: Date.now() });
-      run("spaces-icons.iconAction");
-    } else if (it.kind === "worktree") {
-      openOverlay({
-        mod: "worktree",
-        kind: "dialog",
-        ...(it.args.action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
-        props: it.args,
-      });
-    } else {
-      run(it.command, it.args);
-    }
-  }
-
-  spaceMenuRender(t) {
-    const list = this.spaceMenuItems();
-    this.menuAt = Math.max(0, Math.min(this.menuAt ?? 0, list.length - 1));
-    return v_flex()
-      .id("space-menu")
-      .track_focus(this.menuHandle)
-      .w_full()
-      .min_h(0)
-      .p(5)
-      .bg(t.popover)
-      .text_size(12.8)
-      .on_key_down((e, cx) => {
-        if (e.key === "down") this.menuAt = (this.menuAt + 1) % list.length;
-        else if (e.key === "up") this.menuAt = (this.menuAt + list.length - 1) % list.length;
-        else if (e.key === "enter") this.chooseMenuItem(list[this.menuAt]);
-        else if (e.key === "escape") closeOverlay(props()?.overlay);
-        else return;
-        cx.notify();
-      })
-      .children(
-        list.map((it, i) =>
-          v_flex()
-            .when(Boolean(it.sep) && i > 0, (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
-            .child(
-              h_flex()
-                .id(`smi-${i}`)
-                .h(31)
-                .px(8)
-                .gap(9)
-                .rounded(7)
-                .items_center()
-                .justify_between()
-                .text_color(t.foreground)
-                .when(i === this.menuAt, (el) => el.bg(t.selected))
-                .hover((s) => s.bg(t.hover))
-                .on_click(() => this.chooseMenuItem(it))
-                .child(svg(it.icon).size(14).flex_none().text_color(t.muted))
-                .child(div().flex_1().child(it.label))
-                .child(div().text_size(11).text_color(t.dim).child(it.kind === "cmd" ? menuShortcut(it.command, it.args) : "")),
-            ),
-        ),
-      );
+      .on_mouse_down("right", () => this.menu(w))
+      .tooltip(w.name)
+      .child(mode === "icon" && icon ? iconTile(icon, 18, 5, t)
+        : (mode === "letter" || mode === "icon") ? letterMark(w.name, fill, 18, 10.5)
+        : emoji ? div().text_size(14).child(emoji)
+        : div().size(12).rounded(4).bg(fill).opacity(w.active ? 1 : 0.75))
+      .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
   syncSharedIcons(sp) {
-    const ps = panes();
+    const { locations } = spaceLocations(sp, panes());
     const next = {};
-    for (const w of sp) {
-      const g = this.git[where(w, ps)] ?? null;
-      const ic = this.spaceIcon(w, place(w, ps), g);
+    for (let i = 0; i < sp.length; i++) {
+      const w = sp[i];
+      const g = this.git[locations[i].key] ?? null;
+      const ic = this.spaceIcon(w, locations[i].cwd, g);
       if (ic) next[w.id] = ic;
     }
     const prev = shared("space.icons");
-    if (JSON.stringify(prev ?? {}) !== JSON.stringify(next)) {
-      setShared("space.icons", next);
-    }
+    if (JSON.stringify(prev ?? {}) !== JSON.stringify(next)) setShared("space.icons", next);
   }
 
-  render() {
-    const t = theme();
-    if (props()?.spaceMenu) return this.spaceMenuRender(t);
-    const collapsed = narrow();
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-    const sp = spaces();
-    const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
+  rows(t, collapsed, sp) {
+    const ms = machines();
+    const colors = { ...(shared("space.colors") ?? {}) };
+    let changed = false;
+    const allReady = sp.length && this.machinesLoaded && ms.length && ms.every(m => m.layout === "ready")
+      && this.machines.every(m => m.state === "connected" && ms.some(slot => slot.name === m.name));
+    // Absent spaces can be on a machine whose layout has not loaded yet.
+    if (allReady) {
+      const ids = new Set(sp.map(p => p.id));
+      for (const id of Object.keys(colors)) {
+        if (ids.has(id)) continue;
+        delete colors[id];
+        changed = true;
+      }
+      const pins = pinnedIds();
+      const keptPins = pins.filter(id => ids.has(id));
+      if (keptPins.length !== pins.length) setShared("space.pins", keptPins);
+    }
+    const counts = new Map(PALETTE.map(([token]) => [token, 0]));
+    for (const color of Object.values(colors)) if (counts.has(color)) counts.set(color, counts.get(color) + 1);
     for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
+      if (colors[p.id] || p.name === "~") continue;
+      let color = DEFAULT_COLOR;
+      for (const [token, count] of counts) if (count < counts.get(color)) color = token;
+      colors[p.id] = color;
+      counts.set(color, counts.get(color) + 1);
       changed = true;
     }
-    if (changed) setShared("space.colors", kept);
+    if (changed) setShared("space.colors", colors);
     if (!checking()) this.syncSharedIcons(sp);
-    const list = this.grouped(t, collapsed);
-    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
-    const active = sp.find(p => p.active)?.id;
-    if (active !== this.revealed || this.activeAt !== this.revealedAt) {
-      this.revealed = active;
-      this.revealedAt = this.activeAt;
-      if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
-    }
-    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
-        .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
-        .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(list));
+    return this.grouped(t, collapsed, sp, ms, colors);
   }
 }
