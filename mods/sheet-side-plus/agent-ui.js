@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, hc, shared, setShared, window } from "herdr";
 import { iconTile } from "./icons.js";
-import { markFill } from "./spaces.js";
+import { contrastInk, markFill } from "./spaces.js";
 
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
 const URGENCY = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -57,7 +57,7 @@ export function spaceGroupMark(spaceId, label, t) {
     .justify_center()
     .text_size(8.5)
     .font_bold()
-    .text_color("#ffffff")
+    .text_color(contrastInk(fill, t))
     .child(glyph);
 }
 

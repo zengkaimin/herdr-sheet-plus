@@ -8,7 +8,21 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, checking } from "herdr";
 
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+function luminance(hex) {
+  if (typeof hex !== "string" || !/^#[0-9a-f]{6}/i.test(hex)) return 0;
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrastRatio(a, b) {
+  const la = luminance(a), lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+function contrastInk(fill, t) {
+  const best = contrastRatio(fill, t.background) >= contrastRatio(fill, t.foreground) ? t.background : t.foreground;
+  if (contrastRatio(fill, best) >= 3.2) return best;
+  return luminance(fill) > 0.32 ? "#100f0f" : "#fffcf0";
+}
 
 // Space colors, kept by space id in shared "space.colors": a theme
 // color name ("ansi6") or a picked #rrggbb. A space seen without one gets
@@ -31,7 +45,7 @@ function spaceColors() {
 function spaceColor(t, p) {
   if (p.name === "~") return t.dim;
   const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
+  return c.startsWith("#") ? c : (t[c] ?? t.ansi6);
 }
 
 // Keep the whole leading emoji in the avatar (same rule in spaces and picker).
@@ -165,7 +179,10 @@ export default class Picker extends View {
     const row = (r) => {
       if (r.kind === "head") {
         const iconPath = (shared("space.icons") ?? {})[r.w.id];
-        const ring = settings()?.dark ? "#ffffff22" : "#00000018";
+        const ring = typeof t.foreground === "string" && /^#[0-9a-f]{6}$/i.test(t.foreground)
+          ? `${t.foreground}1c`
+          : "#00000018";
+        const fill = spaceColor(t, r.w);
         const badge = iconPath
           ? div()
               .relative()
@@ -180,12 +197,12 @@ export default class Picker extends View {
               .size(18)
               .flex_none()
               .rounded(5)
-              .bg(spaceColor(t, r.w))
+              .bg(fill)
               .items_center()
               .justify_center()
               .text_size(10.5)
               .font_bold()
-              .text_color("#ffffff")
+              .text_color(contrastInk(fill, t))
               .child(spaceAvatar(r.w.name));
         return h_flex()
           .px(10)

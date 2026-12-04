@@ -262,7 +262,7 @@ export default class Tabs extends View {
     const reposDot = (reposSummary?.ports ?? 0) > 0
       ? t.done
       : (reposSummary?.dirty ?? 0) > 0
-        ? t.blocked
+        ? t.working
         : null;
     const reposTip = reposSummary && ((reposSummary.dirty ?? 0) > 0 || (reposSummary.ports ?? 0) > 0)
       ? `Repos · ${[reposSummary.dirty ? `${reposSummary.dirty} dirty` : "", reposSummary.ports ? `${reposSummary.ports} ports` : ""].filter(Boolean).join(" · ")}`

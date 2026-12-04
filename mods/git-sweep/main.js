@@ -11,10 +11,6 @@ import { checking, closeOverlay, exec, layout, panes, props, run, setShared, sha
 import { openPortInBrowser, scanDevPorts, stopPortPids } from "./ports.js";
 
 const CONCURRENCY = 6;
-const STRONG = {
-  ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9",
-  ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84",
-};
 
 function findNode(node, id) {
   if (!node || typeof node !== "object") return null;
@@ -36,12 +32,22 @@ function isPanelVisible() {
   return Boolean(panel && !panel.hidden && body?.active === "git-sweep");
 }
 
-function isLightHex(hex) {
-  if (typeof hex !== "string" || !/^#[0-9a-f]{6}/i.test(hex)) return false;
-  const r = parseInt(hex.slice(1, 3), 16) / 255;
-  const g = parseInt(hex.slice(3, 5), 16) / 255;
-  const b = parseInt(hex.slice(5, 7), 16) / 255;
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+function luminance(hex) {
+  if (typeof hex !== "string" || !/^#[0-9a-f]{6}/i.test(hex)) return 0;
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(a, b) {
+  const la = luminance(a), lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function contrastInk(fill, t) {
+  const best = contrastRatio(fill, t.background) >= contrastRatio(fill, t.foreground) ? t.background : t.foreground;
+  if (contrastRatio(fill, best) >= 3.2) return best;
+  return luminance(fill) > 0.32 ? "#100f0f" : "#fffcf0";
 }
 
 function cleanDir(p) {
@@ -51,16 +57,18 @@ function cleanDir(p) {
 function spaceMark(spaceId, name, t) {
   const iconPath = (shared("space.icons") ?? {})[spaceId];
   if (iconPath) {
-    const ring = isLightHex(t.background) ? "#00000018" : "#ffffff22";
+    const ring = typeof t.foreground === "string" && /^#[0-9a-f]{6}$/i.test(t.foreground)
+      ? `${t.foreground}1c`
+      : "#00000018";
     return div().relative().size(16).flex_none().rounded(4).overflow_hidden()
       .child(image(iconPath).size(16))
       .child(div().absolute().top(0).left(0).size(16).rounded(4).border(1).border_color(ring));
   }
   const color = (shared("space.colors") ?? {})[spaceId];
-  const fill = STRONG[color] ?? STRONG.ansi6;
+  const fill = (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)) ? color : (t[color ?? "ansi6"] ?? t.ansi6);
   const glyph = ([...(name || "?")][0] ?? "?").toUpperCase();
   return h_flex().size(16).flex_none().rounded(4).bg(fill).items_center().justify_center()
-    .text_size(9).font_bold().text_color("#ffffff").child(glyph);
+    .text_size(9).font_bold().text_color(contrastInk(fill, t)).child(glyph);
 }
 
 function liveCwd(space, allPanes) {
@@ -431,7 +439,7 @@ export default class GitSweep extends View {
           ))
           .when(!(isHovered && item.dirty), el => el.child(
             h_flex().gap(6).flex_none().items_center().text_size(11).font_medium()
-              .when(item.modified > 0, row => row.child(div().text_color(t.blocked).child(`M${item.modified}`)))
+              .when(item.modified > 0, row => row.child(div().text_color(t.working).child(`M${item.modified}`)))
               .when(item.untracked > 0, row => row.child(div().text_color(t.ansi2).child(`+${item.untracked}`)))
               .when(item.ahead > 0, row => row.child(div().text_color(t.accent).child(`↑${item.ahead}`)))
               .when(item.behind > 0, row => row.child(div().text_color(t.dim).child(`↓${item.behind}`)))
@@ -446,7 +454,7 @@ export default class GitSweep extends View {
                 const parts = f.path.split("/");
                 const name = parts.pop();
                 const dir = parts.length ? `${parts.join("/")}/` : "";
-                const color = f.untracked || f.code === "A" ? t.ansi2 : f.code === "D" ? t.ansi1 : t.blocked;
+                const color = f.untracked || f.code === "A" ? t.ansi2 : f.code === "D" ? t.ansi1 : t.working;
                 return h_flex()
                   .id(`repo-f-${item.spaceId}-${i}`)
                   .h(23).px(6).gap(6).items_center().rounded(6).cursor_pointer()
@@ -526,7 +534,7 @@ export default class GitSweep extends View {
           .child(
             div().px(5).py(1).rounded(4).border_1().border_color(t.border)
               .text_size(10)
-              .text_color(attention.length > 0 ? t.blocked : t.muted)
+              .text_color(attention.length > 0 ? t.working : t.muted)
               .child(repoBadge)
           )
           .when(this.ports.length > 0, el => el.child(

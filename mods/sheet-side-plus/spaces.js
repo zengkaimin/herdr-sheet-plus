@@ -66,14 +66,12 @@ export const PALETTE = [
   ["ansi5", "Magenta"], ["ansi2", "Green"], ["ansi1", "Red"],
 ];
 export const DEFAULT_COLOR = PALETTE[0][0];
-// A colored square with the space's first letter, or its leading emoji. Theme colors can be
-// too pale under a letter, so color names map to one strong color per hue, light and dark alike.
-const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+// Use the active theme's own ANSI palette so letter marks automatically match
+// Flexoki, Graphite, Paper, or any custom user theme in both light and dark modes.
 const markMode = () => layoutOptions().space_marks ?? "icon";
 const lettersOn = () => markMode() === "letter";
 const projectIconsOn = () => markMode() === "icon";
-// The color a space shows: the swatches in its menu use the same one.
-export const markFill = (t, color) => (lettersOn() || projectIconsOn()) && STRONG[color ?? DEFAULT_COLOR] || colorFill(t, color);
+export const markFill = (t, color) => colorFill(t, color);
 
 export function pinnedIds() {
   const raw = shared("space.pins");
@@ -86,14 +84,23 @@ export function toggleSpacePin(id) {
   setShared("space.pins", next);
 }
 const luminance = hex => {
+  if (typeof hex !== "string" || !/^#[0-9a-f]{6}/i.test(hex)) return 0;
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
     .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
-const letterMark = (name, fill, size, text) => h_flex().size(size).flex_none().rounded(5).bg(fill)
+const contrastRatio = (a, b) => {
+  const la = luminance(a), lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+export const contrastInk = (fill, t) => {
+  const light = contrastRatio(fill, t.background) >= contrastRatio(fill, t.foreground) ? t.background : t.foreground;
+  if (contrastRatio(fill, light) >= 3.2) return light;
+  return luminance(fill) > 0.32 ? "#100f0f" : "#fffcf0";
+};
+const letterMark = (name, fill, size, text, t) => h_flex().size(size).flex_none().rounded(5).bg(fill)
   .items_center().justify_center().text_size(text).font_bold()
-  // White on the strong colors; on a custom color, whichever of white or near-black reads better.
-  .text_color(/^#[0-9a-f]{6}$/i.test(fill) && !Object.values(STRONG).includes(fill) && luminance(fill) > 0.18 ? "#1b1b1b" : "#ffffff")
+  .text_color(contrastInk(fill, t))
   .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
 
 const colorFill = (t, color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)
@@ -865,7 +872,7 @@ export class SpaceList {
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree && showProjectIcon, el => el.child(iconTile(icon, 18, 5, t)))
-          .when(!tree && showLetter, el => el.child(letterMark(w.name, fill, 18, 10.5)))
+          .when(!tree && showLetter, el => el.child(letterMark(w.name, fill, 18, 10.5, t)))
           .when(!tree && !showProjectIcon && !showLetter, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree && !showProjectIcon ? w.name.slice(emoji.length).trimStart() : w.name))
@@ -898,7 +905,7 @@ export class SpaceList {
       .on_mouse_down("right", () => this.menu(w))
       .tooltip(w.name)
       .child(mode === "icon" && icon ? iconTile(icon, 18, 5, t)
-        : (mode === "letter" || mode === "icon") ? letterMark(w.name, fill, 18, 10.5)
+        : (mode === "letter" || mode === "icon") ? letterMark(w.name, fill, 18, 10.5, t)
         : emoji ? div().text_size(14).child(emoji)
         : div().size(12).rounded(4).bg(fill).opacity(w.active ? 1 : 0.75))
       .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));

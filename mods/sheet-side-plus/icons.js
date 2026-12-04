@@ -324,7 +324,9 @@ export async function loadIconOverrides() {
 }
 
 export function iconTile(iconPath, size, radius, t) {
-  const ring = settings()?.dark ? "#ffffff22" : "#00000018";
+  const ring = typeof t?.foreground === "string" && /^#[0-9a-f]{6}$/i.test(t.foreground)
+    ? `${t.foreground}1c`
+    : "#00000018";
   return div()
     .relative()
     .size(size)
