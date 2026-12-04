@@ -81,20 +81,43 @@ export function statusBadge(t, status, compact = false) {
   return status === "done" ? slot.child(dot.bg(t.done)) : slot;
 }
 
-// Keep pinned groups first, then float space groups with active agents (blocked > done > working)
-// above purely idle groups while preserving original space order within each tier.
+// Keep pinned groups first, float space groups with active agents (blocked > done > working)
+// above purely idle groups, AND sort members inside each space group by urgency so active
+// agents always appear first under their project.
 export function orderSpaceGroups(groups) {
-  const rankGroup = (g) => {
-    if (g.id === "pinned") return 10;
-    return g.members.reduce((top, { state, agent }) => {
-      const u = Math.max(URGENCY[state] ?? 0, URGENCY[agent.status] ?? 0);
-      return u > top ? u : top;
-    }, 1);
-  };
-  return groups
-    .map((g, idx) => ({ g, idx, rank: rankGroup(g) }))
+  const memberRank = ({ state, agent }) => Math.max(URGENCY[state] ?? 0, URGENCY[agent.status] ?? 0);
+  const prepared = groups.map((g, idx) => {
+    const members = g.id === "pinned"
+      ? g.members
+      : g.members
+          .map((m, mi) => ({ m, mi, r: memberRank(m) }))
+          .sort((a, b) => b.r - a.r || a.mi - b.mi)
+          .map(x => x.m);
+    const rank = g.id === "pinned"
+      ? 10
+      : members.reduce((top, m) => Math.max(top, memberRank(m)), 1);
+    return { g: { ...g, members, active: rank > 1 }, idx, rank };
+  });
+  return prepared
     .sort((a, b) => (b.rank > 1 || a.rank > 1 ? b.rank - a.rank : 0) || a.idx - b.idx)
     .map(x => x.g);
+}
+
+export function groupDivider(t) {
+  return div().mx(8).my(6).h(1).flex_none().bg(t.border).opacity(0.65);
+}
+
+export function rowTint(t, status, focused) {
+  if (focused) return t.selected;
+  if (status === "blocked") return t.blocked + "16";
+  if (status === "done") return t.done + "14";
+  return null;
+}
+
+export function guideColor(t, status) {
+  if (status === "blocked") return t.blocked + "75";
+  if (status === "done") return t.done + "75";
+  return t.border;
 }
 
 export function navShortcutHint(index) {
@@ -115,8 +138,10 @@ export function agentsSummaryTitle(t, list) {
     .when(working > 0 && blocked === 0, el => el.child(div().text_color(t.working).child(`· ${working} run`)));
 }
 
-export function activeFilterPill(t) {
+export function activeFilterPill(t, list = []) {
   const on = activeOnlyOn();
+  const activeCount = list.filter(a => a.status && a.status !== "idle").length;
+  const label = activeCount > 0 ? `Active ${activeCount}` : "Active";
   return h_flex()
     .id("sheet-agents-active-filter")
     .h(20)
@@ -124,17 +149,18 @@ export function activeFilterPill(t) {
     .flex_none()
     .items_center()
     .rounded(5)
+    .border_1()
     .text_size(10.5)
     .font_medium()
     .cursor_pointer()
-    .when(on, el => el.bg(t.accent + "26").text_color(t.accent))
-    .when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)))
+    .when(on, el => el.bg(t.accent + "22").border_color(t.accent + "66").text_color(t.accent))
+    .when(!on, el => el.border_color(t.border).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)))
     .tooltip(on ? "Showing active agents only · click to show all" : "Filter to active agents (working / done / needs you)")
     .on_click((_e, cx) => {
       toggleActiveOnly();
       cx.notify();
     })
-    .child("Active");
+    .child(label);
 }
 
 // --- Agent live tail preview (event-driven, zero polling) ---
@@ -151,7 +177,8 @@ const FOOTER_BOUNDARY = [
 ];
 const CHROME_LINE = [
   /\?\s*for shortcuts/i,
-  /\besc to (?:cancel|interrupt)\b/i,
+  /\besc to (?:cancel|interrupt|stop)\b/i,
+  /\bpress\s+esc\s+to\s+(?:stop|cancel|interrupt)\b/i,
   /\bshift\+tab\b/i,
   /\bfor agents\b/i,
   /^↑[\d.]+[kKmM]?\s+↓[\d.]+/,
@@ -166,7 +193,9 @@ const CHROME_LINE = [
   /^●\s*\[\d{2}:\d{2}:\d{2}\]/,
   /^Worked\s+for\s+\d/i,
   /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿]\s+/,
+  /^[\s∶:.·•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿⏳🔄]*(?:thinking|working|loading|generating|processing|pondering|reasoning|streaming)[\s.…·]*(?:\([^)]*\))?$/i,
 ];
+const GENERIC_STATUS_ONLY = /^(?:thinking|working|loading|generating|processing|running command|pondering|reasoning|streaming)[\s.…·\dsm]*(?:\([^)]*\))?$/i;
 const BLOCKED_PROMPT = /(?:allow|approve|permission|confirm|proceed|continue|yes\s*\/\s*no|\[y\/n\]|\(y\/n\)|是否|确认|允许|批准|[?？]$)/i;
 
 function isChrome(line) {
@@ -177,8 +206,8 @@ function stripPrefix(line) {
   return line
     .replace(/^│\s*/, "")
     .replace(/\s*│$/, "")
-    .replace(/^[•·\-*●○▸▹▪▫]\s+/, "")
-    .replace(/\s*\(ctrl\+o to expand\)\s*$/i, "")
+    .replace(/^[∶:.·•\-*●○▸▹▪▫⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿]+\s+/, "")
+    .replace(/\s*\((?:ctrl\+o to expand|press esc to (?:stop|cancel))\)\s*$/i, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -223,7 +252,7 @@ export function extractTailLine(rawText, status) {
     const line = lines[i];
     if (isChrome(line)) continue;
     const cleaned = stripPrefix(line);
-    if (!cleaned || cleaned.length < 2) continue;
+    if (!cleaned || cleaned.length < 3 || GENERIC_STATUS_ONLY.test(cleaned)) continue;
     content.unshift(cleaned);
   }
   // Fallback if everything was below the detected boundary.
@@ -231,7 +260,7 @@ export function extractTailLine(rawText, status) {
     for (let i = lines.length - 1; i >= 0 && content.length < 2; i--) {
       if (isChrome(lines[i])) continue;
       const cleaned = stripPrefix(lines[i]);
-      if (cleaned.length >= 2) content.unshift(cleaned);
+      if (cleaned.length >= 3 && !GENERIC_STATUS_ONLY.test(cleaned)) content.unshift(cleaned);
     }
   }
   if (!content.length) return "";

@@ -181,11 +181,11 @@ export default class SheetSide extends View {
     }
     return v_flex().size_full().min_h(0).text_size(13)
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6)
-        .child(h_flex().gap(4).items_center().child(activeFilterPill(t)).child(sort))))
+        .child(h_flex().gap(4).items_center().child(activeFilterPill(t, agents())).child(sort))))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8).pb(6)
+      .child(v_flex().id("sheet-agents").flex_1().min_h(0).when(!narrow, el => el.pl(8).pr(12)).pb(6)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.agentScroll).children(rows))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")

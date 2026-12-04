@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
 import { iconTile } from "./icons.js";
-import { activeOnlyOn, toggleActiveOnly, cleanAgentTitle, spaceGroupMark, statusBadge, orderSpaceGroups, navShortcutHint, AgentTailCache, tailPreviewLine } from "./agent-ui.js";
+import { activeOnlyOn, toggleActiveOnly, cleanAgentTitle, spaceGroupMark, statusBadge, orderSpaceGroups, groupDivider, rowTint, guideColor, navShortcutHint, AgentTailCache, tailPreviewLine } from "./agent-ui.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -230,10 +230,11 @@ export class AgentList {
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration)))
       .child(mark(t, a.status, byPriority && !a.pinned));
+    const tint = rowTint(t, a.status, a.focused);
     const inner = v_flex().id(`agent-${a.address}`).px(8).rounded(7).flex_1().min_w(0)
       .when(!showTail, el => el.h(27).justify_center())
       .when(showTail, el => el.py(1))
-      .when(a.focused, el => el.bg(t.selected))
+      .when(Boolean(tint), el => el.bg(tint))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip(tip)
       .on_hover((over, cx) => {
@@ -248,7 +249,7 @@ export class AgentList {
       .when(showTail, el => el.child(tailPreviewLine(t, tail, a.status)));
     if (!indented) return inner;
     return h_flex().flex_none().pl(14).items_stretch()
-      .child(div().w(1).mr(4).flex_none().bg(t.border))
+      .child(div().w(1).mr(4).flex_none().bg(guideColor(t, a.status)))
       .child(inner);
   }
 
@@ -354,13 +355,20 @@ export class AgentList {
     this.activeAt = -1;
     let cursor = 0;
 
-    return groups.flatMap(({ id, spaceId, label, members, state }) => {
+    let sawActiveSpace = false;
+    let addedIdleDivider = false;
+
+    return groups.flatMap(({ id, spaceId, label, members, state, active }) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const topState = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
       const groupMark = spaceGroupMark(spaceId, label, t);
-      const header = h_flex().id(`agent-section-${id}`).mt(4).h(24).px(8).gap(7).flex_none().items_center().text_size(11.5)
-        .text_color(idle ? t.muted : t[state] ?? t.dim)
+      const isSpaceActive = !byPriority && id !== "pinned" && Boolean(active);
+      if (isSpaceActive) sawActiveSpace = true;
+      const needsDivider = !byPriority && id !== "pinned" && !active && sawActiveSpace && !addedIdleDivider;
+      if (needsDivider) addedIdleDivider = true;
+      const header = h_flex().id(`agent-section-${id}`).mt(needsDivider ? 0 : 4).h(24).px(8).gap(7).flex_none().items_center().text_size(11.5)
+        .text_color(idle ? t.muted : isSpaceActive ? t.foreground : (t[state] ?? t.dim))
         .when(Boolean(groupMark), el => el.child(groupMark))
         .child(div().font_medium().truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
@@ -378,7 +386,12 @@ export class AgentList {
         .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
       const choices = helperChoices();
       const indentChild = !byPriority && id !== "pinned";
-      const children = [header];
+      const children = [];
+      if (needsDivider) {
+        children.push(groupDivider(t));
+        cursor += 1;
+      }
+      children.push(header);
       cursor += 1;
       if (open) {
         for (const { agent: a } of members) {
