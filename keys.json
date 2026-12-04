@@ -1,0 +1,5 @@
+{
+  "layout:main-icons": {
+    "cmd-p": "mod.open:picker-icons"
+  }
+}
