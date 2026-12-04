@@ -1,10 +1,14 @@
 // Seamless right-panel "Repos" mod (bare: true in Herdr 0.1.20 Sheet).
-// Matches the native Files / Changes visual language and scans open spaces'
-// git repos ONLY when the panel is revealed or refreshed (zero idle polling).
+// Unified pixel-aligned layout matching Herdr's native Files / Changes drawers:
+// - Running local dev server ports (4-layer filtered, Open in browser / graceful Stop)
+// - Uncommitted & unpushed git repositories (expandable changed files + one-click Diff)
+// - Collapsible Clean repositories section
+// Zero background polling: scans only when revealed or refreshed.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, exec, layout, panes, props, run, shared, spaces, theme } from "herdr";
+import { openPortInBrowser, scanDevPorts, stopPortPids } from "./ports.js";
 
 const CONCURRENCY = 6;
 const STRONG = {
@@ -38,6 +42,10 @@ function isLightHex(hex) {
   const g = parseInt(hex.slice(3, 5), 16) / 255;
   const b = parseInt(hex.slice(5, 7), 16) / 255;
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+}
+
+function cleanDir(p) {
+  return typeof p === "string" ? p.replace(/\/+$/, "") : "";
 }
 
 function spaceMark(spaceId, name, t) {
@@ -98,10 +106,28 @@ function parsePorcelain(stdout) {
   return { branch, ahead, behind, files, modified, untracked, dirty, needsAttention };
 }
 
+function sectionHeader(t, label, count, rightEl = null) {
+  return h_flex()
+    .h(24).px(8).gap(6).flex_none().items_center()
+    .text_size(11).font_medium().text_color(t.dim)
+    .child(label)
+    .when(count !== null && count !== undefined, el =>
+      el.child(div().text_size(10.5).opacity(0.75).child(String(count)))
+    )
+    .child(div().flex_1())
+    .when(Boolean(rightEl), el => el.child(rightEl));
+}
+
+function sectionDivider(t) {
+  return div().mx(8).my(6).h(1).flex_none().bg(t.border).opacity(0.65);
+}
+
 export default class GitSweep extends View {
   init(_props, cx) {
     this.loading = false;
     this.items = [];
+    this.ports = [];
+    this.stopping = new Set();
     this.expanded = new Set();
     this.showClean = true;
     this.hovered = null;
@@ -110,6 +136,28 @@ export default class GitSweep extends View {
       this.wasVisible = true;
       this.scan(cx);
     }
+  }
+
+  buildLocalRoots(sp, ps, repoResults) {
+    const seen = new Set();
+    const roots = [];
+    const add = (spaceId, spaceName, dir) => {
+      const norm = cleanDir(dir);
+      if (!norm) return;
+      const k = `${spaceId}:${norm}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      roots.push({ spaceId, spaceName, dir: norm });
+    };
+    for (const s of sp) {
+      if (s.machine) continue;
+      add(s.id, s.name, liveCwd(s, ps));
+      add(s.id, s.name, s.folder);
+    }
+    for (const r of repoResults) {
+      if (r && !r.machine && r.top) add(r.spaceId, r.spaceName, r.top);
+    }
+    return roots;
   }
 
   scan(cx) {
@@ -126,7 +174,7 @@ export default class GitSweep extends View {
 
         const results = new Array(targets.length).fill(null);
         let idx = 0;
-        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, async () => {
+        const gitTask = Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, async () => {
           while (idx < targets.length) {
             const i = idx++;
             const { space, cwd, machine } = targets[i];
@@ -150,6 +198,10 @@ export default class GitSweep extends View {
           }
         }));
 
+        await gitTask;
+        const localRoots = this.buildLocalRoots(sp, ps, results);
+        const detectedPorts = await scanDevPorts(localRoots);
+
         const dedup = new Map();
         for (const r of results) {
           if (!r) continue;
@@ -170,12 +222,57 @@ export default class GitSweep extends View {
         });
 
         this.items = list;
+        this.ports = detectedPorts;
         if (this.expanded.size === 0) {
           const dirty = list.filter(x => x.dirty);
           if (dirty.length === 1) this.expanded.add(dirty[0].key);
         }
       } finally {
         this.loading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  refreshPortsOnly(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      const roots = this.buildLocalRoots(spaces(), panes(), this.items);
+      this.ports = await scanDevPorts(roots);
+      cx.notify();
+    });
+  }
+
+  stopPort(item, cx) {
+    if (this.stopping.has(item.key)) return;
+    this.stopping.add(item.key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await stopPortPids(item.pids);
+        await cx.sleep(450);
+        const roots = this.buildLocalRoots(spaces(), panes(), this.items);
+        this.ports = await scanDevPorts(roots);
+      } finally {
+        this.stopping.delete(item.key);
+        cx.notify();
+      }
+    });
+  }
+
+  stopAllPorts(cx) {
+    const pids = [...new Set(this.ports.flatMap(p => p.pids))];
+    if (!pids.length) return;
+    for (const p of this.ports) this.stopping.add(p.key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await stopPortPids(pids);
+        await cx.sleep(500);
+        const roots = this.buildLocalRoots(spaces(), panes(), this.items);
+        this.ports = await scanDevPorts(roots);
+      } finally {
+        this.stopping.clear();
         cx.notify();
       }
     });
@@ -191,9 +288,77 @@ export default class GitSweep extends View {
     }
   }
 
+  // All three row types align their 16x16 project icon at the exact same horizontal column:
+  // pl(4) + 18px left indicator/chevron slot + gap(6) => icon starts at 28px inside list padding.
+  portRow(item, t) {
+    const isHovered = this.hovered === `port:${item.key}`;
+    const isStopping = this.stopping.has(item.key);
+
+    return h_flex()
+      .id(`port-${item.spaceId}-${item.port}`)
+      .h(29).pl(4).pr(8).gap(6).flex_none().items_center().rounded(7).cursor_pointer()
+      .hover(s => s.bg(t.hover))
+      .tooltip(`${item.url} · ${item.framework} (${item.spaceName}) · click to open in browser`)
+      .on_hover((over, cx) => {
+        const k = `port:${item.key}`;
+        if (over) this.hovered = k;
+        else if (this.hovered === k) this.hovered = null;
+        cx.notify();
+      })
+      .on_click(() => openPortInBrowser(item.url))
+      .child(
+        h_flex().size(18).flex_none().items_center().justify_center()
+          .child(
+            isStopping
+              ? svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.dim).spin(900)
+              : div().size(6).rounded_full().bg(t.done)
+          )
+      )
+      .child(spaceMark(item.spaceId, item.spaceName, t))
+      .child(
+        h_flex().flex_1().min_w(0).gap(4).items_center()
+          .child(div().w(44).flex_none().font_semibold().text_size(12).text_color(t.foreground).child(`:${item.port}`))
+          .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(item.spaceName))
+      )
+      .when(!isHovered && !isStopping, el => el.child(
+        div().flex_none().text_size(11).text_color(t.dim).child(item.framework)
+      ))
+      .when(isStopping, el => el.child(
+        div().flex_none().text_size(11).text_color(t.dim).child("Stopping…")
+      ))
+      .when(isHovered && !isStopping, el => el.child(
+        h_flex().gap(3).flex_none().items_center()
+          .child(
+            h_flex()
+              .id(`port-open-${item.spaceId}-${item.port}`)
+              .size(20).items_center().justify_center().rounded(5)
+              .text_color(t.muted).hover(s => s.bg(t.selected).text_color(t.foreground))
+              .tooltip(`Open ${item.url}`)
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                openPortInBrowser(item.url);
+              })
+              .child(svg("mods/git-sweep/external-link.svg").size(12))
+          )
+          .child(
+            h_flex()
+              .id(`port-stop-${item.spaceId}-${item.port}`)
+              .h(20).px(6).items_center().rounded(5)
+              .bg(t.ansi1 + "1a").text_size(11).font_medium().text_color(t.ansi1)
+              .hover(s => s.bg(t.ansi1 + "30"))
+              .tooltip(`Stop ${item.framework} on :${item.port} (SIGTERM)`)
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.stopPort(item, cx);
+              })
+              .child("Stop")
+          )
+      ));
+  }
+
   dirtyRow(item, activeSpaceId, t) {
     const isOpen = this.expanded.has(item.key);
-    const isHovered = this.hovered === item.key;
+    const isHovered = this.hovered === `repo:${item.key}`;
     const isActive = item.spaceId === activeSpaceId;
     const showBranch = item.branch && item.branch !== "main" && item.branch !== "master";
     const shownFiles = item.files.slice(0, 12);
@@ -205,13 +370,14 @@ export default class GitSweep extends View {
       .child(
         h_flex()
           .id(`repo-row-${item.spaceId}`)
-          .h(30).px(6).gap(6).items_center().rounded(7).cursor_pointer()
+          .h(29).pl(4).pr(8).gap(6).items_center().rounded(7).cursor_pointer()
           .when(isActive, el => el.bg(t.selected))
           .hover(s => s.bg(t.hover))
           .tooltip(`${item.spaceName} (${item.branch}) · click to switch`)
           .on_hover((over, cx) => {
-            if (over) this.hovered = item.key;
-            else if (this.hovered === item.key) this.hovered = null;
+            const k = `repo:${item.key}`;
+            if (over) this.hovered = k;
+            else if (this.hovered === k) this.hovered = null;
             cx.notify();
           })
           .on_click(() => this.jumpTo(item, false))
@@ -235,7 +401,7 @@ export default class GitSweep extends View {
           .child(
             h_flex().flex_1().min_w(0).gap(5).items_center()
               .child(div().min_w(0).truncate().font_medium().text_size(12.5).text_color(t.foreground).child(item.spaceName))
-              .when(showBranch, el => el.child(div().max_w(78).truncate().text_size(11).text_color(t.dim).child(item.branch)))
+              .when(showBranch, el => el.child(div().max_w(72).truncate().text_size(11).text_color(t.dim).child(item.branch)))
               .when(Boolean(item.machine), el => el.child(div().flex_none().text_size(10).text_color(t.dim).child(item.machine)))
           )
           .when(isHovered && item.dirty, el => el.child(
@@ -243,7 +409,7 @@ export default class GitSweep extends View {
               .id(`repo-diff-${item.spaceId}`)
               .h(20).px(6).flex_none().items_center().rounded(5)
               .bg(t.selected).text_size(11).font_medium().text_color(t.foreground)
-              .hover(s => s.bg(t.accent + "28").text_color(t.accent))
+              .hover(s => s.bg(t.accent + "26").text_color(t.accent))
               .tooltip("Open Changes diff")
               .on_click((_e, cx) => {
                 cx.stop_propagation();
@@ -260,33 +426,37 @@ export default class GitSweep extends View {
           ))
       )
       .when(isOpen && item.files.length > 0, el => el.child(
-        v_flex().pl(24).pr(4).pb(4).gap(1)
-          .children(shownFiles.map((f, i) => {
-            const parts = f.path.split("/");
-            const name = parts.pop();
-            const dir = parts.length ? `${parts.join("/")}/` : "";
-            const color = f.untracked || f.code === "A" ? t.ansi2 : f.code === "D" ? t.ansi1 : t.blocked;
-            return h_flex()
-              .id(`repo-f-${item.spaceId}-${i}`)
-              .h(24).px(6).gap(6).items_center().rounded(6).cursor_pointer()
-              .hover(s => s.bg(t.hover))
-              .tooltip(`Open ${f.path} in Changes`)
-              .on_click(() => this.jumpTo(item, true))
-              .child(div().w(12).flex_none().text_size(11).font_medium().text_color(color).child(f.code))
-              .child(
-                h_flex().flex_1().min_w(0).text_size(12)
-                  .when(Boolean(dir), row => row.child(div().min_w(0).truncate().text_color(t.dim).child(dir)))
-                  .child(div().flex_none().max_w(180).truncate().text_color(t.muted).child(name))
-              );
-          }))
-          .when(moreFiles > 0, box => box.child(
-            h_flex()
-              .id(`repo-more-${item.spaceId}`)
-              .h(22).pl(24).items_center().rounded(6).cursor_pointer()
-              .text_size(11).text_color(t.dim).hover(s => s.text_color(t.foreground))
-              .on_click(() => this.jumpTo(item, true))
-              .child(`+${moreFiles} more in Changes…`)
-          ))
+        h_flex().pl(13).pr(4).pb(4).items_stretch()
+          .child(div().w(1).mr(10).flex_none().bg(t.border).opacity(0.75))
+          .child(
+            v_flex().flex_1().min_w(0).gap(1)
+              .children(shownFiles.map((f, i) => {
+                const parts = f.path.split("/");
+                const name = parts.pop();
+                const dir = parts.length ? `${parts.join("/")}/` : "";
+                const color = f.untracked || f.code === "A" ? t.ansi2 : f.code === "D" ? t.ansi1 : t.blocked;
+                return h_flex()
+                  .id(`repo-f-${item.spaceId}-${i}`)
+                  .h(23).px(6).gap(6).items_center().rounded(6).cursor_pointer()
+                  .hover(s => s.bg(t.hover))
+                  .tooltip(`Open ${f.path} in Changes`)
+                  .on_click(() => this.jumpTo(item, true))
+                  .child(div().w(12).flex_none().text_size(11).font_medium().text_color(color).child(f.code))
+                  .child(
+                    h_flex().flex_1().min_w(0).text_size(11.5)
+                      .when(Boolean(dir), row => row.child(div().min_w(0).truncate().text_color(t.dim).child(dir)))
+                      .child(div().flex_none().max_w(170).truncate().text_color(t.muted).child(name))
+                  );
+              }))
+              .when(moreFiles > 0, box => box.child(
+                h_flex()
+                  .id(`repo-more-${item.spaceId}`)
+                  .h(22).pl(24).items_center().rounded(6).cursor_pointer()
+                  .text_size(11).text_color(t.dim).hover(s => s.text_color(t.foreground))
+                  .on_click(() => this.jumpTo(item, true))
+                  .child(`+${moreFiles} more in Changes…`)
+              ))
+          )
       ));
   }
 
@@ -295,7 +465,7 @@ export default class GitSweep extends View {
     const showBranch = item.branch && item.branch !== "main" && item.branch !== "master";
     return h_flex()
       .id(`repo-clean-${item.spaceId}`)
-      .h(28).pl(24).pr(8).gap(7).flex_none().items_center().rounded(7).cursor_pointer()
+      .h(28).pl(28).pr(8).gap(6).flex_none().items_center().rounded(7).cursor_pointer()
       .when(isActive, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover))
       .tooltip(`${item.spaceName} (${item.branch}) · clean`)
@@ -303,7 +473,7 @@ export default class GitSweep extends View {
       .child(spaceMark(item.spaceId, item.spaceName, t))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(isActive ? t.foreground : t.muted).child(item.spaceName))
       .when(showBranch, el => el.child(div().max_w(72).truncate().text_size(11).text_color(t.dim).child(item.branch)))
-      .child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.done).opacity(0.8));
+      .child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.done).opacity(0.75));
   }
 
   render(cx) {
@@ -320,7 +490,7 @@ export default class GitSweep extends View {
     const activeSpaceId = spaces().find(s => s.active)?.id ?? null;
     const attention = this.items.filter(x => x.needsAttention);
     const clean = this.items.filter(x => !x.needsAttention);
-    const badgeText = this.loading
+    const repoBadge = this.loading
       ? "scanning"
       : attention.length > 0
         ? `${attention.length} dirty`
@@ -337,7 +507,7 @@ export default class GitSweep extends View {
       .child(
         // Matches Herdr's native bare Files / Changes 32px header
         h_flex()
-          .h(bare ? 32 : 40).flex_none().px(14).gap(8).items_center()
+          .h(bare ? 32 : 40).flex_none().px(14).gap(6).items_center()
           .when(bare, el => el.text_size(12.5))
           .when(!bare, el => el.border_b(1).border_color(t.border))
           .child((bare ? div().font_medium() : div().font_semibold()).child("Repos"))
@@ -345,15 +515,21 @@ export default class GitSweep extends View {
             div().px(5).py(1).rounded(4).border_1().border_color(t.border)
               .text_size(10)
               .text_color(attention.length > 0 ? t.blocked : t.muted)
-              .child(badgeText)
+              .child(repoBadge)
           )
+          .when(this.ports.length > 0, el => el.child(
+            h_flex().px(5).py(1).gap(4).items_center().rounded(4).border_1().border_color(t.border)
+              .text_size(10).text_color(t.muted)
+              .child(div().size(5).rounded_full().bg(t.done))
+              .child(`${this.ports.length} ${this.ports.length === 1 ? "port" : "ports"}`)
+          ))
           .child(div().flex_1())
           .child(
             h_flex()
               .id("repos-refresh")
               .size(22).flex_none().items_center().justify_center().rounded(5)
               .text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
-              .tooltip("Refresh all open repos")
+              .tooltip("Refresh repos & ports")
               .on_click((_e, cx) => this.scan(cx))
               .child(
                 this.loading
@@ -365,36 +541,60 @@ export default class GitSweep extends View {
       .child(
         v_flex()
           .id("repos-list")
-          .flex_1().min_h(0).p(6).gap(1)
+          .flex_1().min_h(0).px(6).pb(10).pt(2).gap(1)
           .overflow_y_scrollbar().mode("hover")
-          .when(!this.loading && this.items.length === 0, el => el.child(
+          // 1. Live Dev Server Ports (shown only when >= 1 local dev server is listening)
+          .when(this.ports.length > 0, el => el
+            .child(sectionHeader(
+              t,
+              "Running ports",
+              this.ports.length,
+              this.ports.length >= 2
+                ? div().id("ports-stop-all").px(5).py(1).rounded(4).cursor_pointer()
+                    .text_size(10.5).text_color(t.dim)
+                    .hover(s => s.bg(t.ansi1 + "1a").text_color(t.ansi1))
+                    .tooltip("Stop all listed dev servers (SIGTERM)")
+                    .on_click((_e, cx) => this.stopAllPorts(cx))
+                    .child("Stop all")
+                : null
+            ))
+            .children(this.ports.map(p => this.portRow(p, t)))
+            .when(this.items.length > 0, box => box.child(sectionDivider(t)))
+          )
+          // 2. Empty state
+          .when(!this.loading && this.items.length === 0 && this.ports.length === 0, el => el.child(
             div().p(10).text_size(12).text_color(t.dim).child("No Git repositories in open spaces.")
           ))
+          // 3. All clean banner
           .when(!this.loading && this.items.length > 0 && attention.length === 0, el => el.child(
-            h_flex().mx(4).my(4).px(10).py(8).gap(8).rounded(7).bg(t.done + "14").items_center()
+            h_flex().mx(6).my(4).px(10).py(8).gap(8).rounded(7).bg(t.done + "14").items_center()
               .child(svg("mods/workspace-chrome/circle-check.svg").size(15).flex_none().text_color(t.done))
               .child(div().text_size(12).text_color(t.foreground).child(`All ${clean.length} repos clean & pushed`))
           ))
-          .when(attention.length > 0, el => el.child(
-            h_flex().h(24).px(8).items_center().justify_between().text_size(11).font_medium().text_color(t.dim)
-              .child("Uncommitted / unpushed")
-              .child(div().text_size(10.5).child(String(attention.length)))
-          ))
-          .children(attention.map(item => this.dirtyRow(item, activeSpaceId, t)))
-          .when(clean.length > 0, el => el.child(
-            v_flex().mt(attention.length > 0 ? 8 : 2).gap(1)
-              .child(
-                h_flex()
-                  .id("repos-clean-toggle")
-                  .h(24).px(6).gap(5).items_center().rounded(6).cursor_pointer()
-                  .text_size(11).font_medium().text_color(t.dim)
-                  .hover(s => s.bg(t.hover).text_color(t.foreground))
-                  .on_click((_e, cx) => { this.showClean = !this.showClean; cx.notify(); })
-                  .child(svg(`mods/workspace-chrome/chevron-${this.showClean ? "down" : "right"}.svg`).size(11))
-                  .child(`Clean (${clean.length})`)
-              )
-              .when(this.showClean, box => box.children(clean.map(item => this.cleanRow(item, activeSpaceId, t))))
-          ))
+          // 4. Needs commit / push
+          .when(attention.length > 0, el => el
+            .child(sectionHeader(t, "Needs commit", attention.length))
+            .children(attention.map(item => this.dirtyRow(item, activeSpaceId, t)))
+          )
+          // 5. Clean repos (collapsible, icons vertically locked to the same 28px rail)
+          .when(clean.length > 0, el => el
+            .when(attention.length > 0, box => box.child(sectionDivider(t)))
+            .child(
+              h_flex()
+                .id("repos-clean-toggle")
+                .h(24).pl(4).pr(8).gap(6).flex_none().items_center().rounded(6).cursor_pointer()
+                .text_size(11).font_medium().text_color(t.dim)
+                .hover(s => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, cx) => { this.showClean = !this.showClean; cx.notify(); })
+                .child(
+                  h_flex().size(18).flex_none().items_center().justify_center()
+                    .child(svg(`mods/workspace-chrome/chevron-${this.showClean ? "down" : "right"}.svg`).size(12))
+                )
+                .child("Clean")
+                .child(div().text_size(10.5).opacity(0.75).child(String(clean.length)))
+            )
+            .when(this.showClean, box => box.children(clean.map(item => this.cleanRow(item, activeSpaceId, t))))
+          )
       );
   }
 }

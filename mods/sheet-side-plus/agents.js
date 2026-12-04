@@ -218,8 +218,7 @@ export class AgentList {
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
       .when(this.hovered === a.address, el => el.child(
-        h_flex().gap(3).flex_none().items_center()
-          .when(Boolean(shortcut), row => row.child(div().text_size(10).text_color(t.dim).child(shortcut)))
+        h_flex().gap(2).flex_none().items_center()
           .child(peekButton(t, a.address))
           .child(div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
             .hover(s => s.bg(t.hover).text_color(t.foreground))

@@ -1,6 +1,6 @@
 # Sheet Plus
 
-A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built for running multiple repositories and coding agents in parallel. It preserves the seamless native Sheet aesthetic while adding automatic project favicons and pinned spaces, an active-first Agents panel with live 1-line terminal tail previews and hover Peek, a native right-hand `Repos` panel (`Git Sweep`) alongside `Files` and `Changes` for uncommitted and unpushed repos, a `↓ Bottom` scrollback pill in pane headers, and `Cmd+Click` inline image preview plus direct editor jump.
+A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built for running multiple repositories and coding agents in parallel. It preserves the seamless native Sheet aesthetic while adding automatic project favicons and pinned spaces, an active-first Agents panel with live 1-line terminal tail previews and hover Peek, a native right-hand `Repos` panel (`Git Sweep` + 4-layer filtered local dev server `Ports`) alongside `Files` and `Changes`, a `↓ Bottom` scrollback pill in pane headers, and `Cmd+Click` inline image preview plus direct editor jump.
 
 ![Sheet Plus](preview.png)
 
@@ -33,7 +33,7 @@ A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built 
   - Right-clicking a space opens the context menu with `Rename`, `Pin to top` / `Unpin`, `Set icon…` (native file picker), `Hide icon` / `Reset icon`, Git worktree actions, inline 6-swatch `Color` picker, and `Close`.
   - Clicking `↓ Bottom` in a pane header jumps the terminal viewport to the end (`terminal.scroll { to: "bottom" }`).
   - `Cmd+Click` (`Ctrl+Click` on Linux/Windows) on a local image path opens an inline right split preview; `Cmd+Click` on a code/text path (including `:line:col`) opens in Zed (falling back to Cursor, VS Code, or native opener).
-  - Opening the right-hand `Repos` panel (from the top-right tab bar or `⇧⌘P` → `Git Sweep: Toggle Repos Panel`) runs a parallel on-demand `git status --porcelain=v1 -b` across all open spaces (zero background polling when hidden). Clicking a repo jumps to its space while keeping `Repos` open; hovering reveals a `Diff` button that switches spaces and flips the right drawer directly to `Changes`; clicking `>` expands changed files inline.
+  - Opening the right-hand `Repos` panel (from the top-right tab bar or `⇧⌘P` → `Git Sweep: Toggle Repos Panel`) runs a parallel on-demand `git status --porcelain=v1 -b` across all open spaces plus a 4-layer local dev server port scan (`lsof` + `ps`, scoped strictly to open local space `cwd`s, excluding ephemeral `>= 49152` and agent/IDE/LSP ports, deduplicating IPv4/IPv6). Clicking a running port opens `http://127.0.0.1:<port>` in the default browser; hovering reveals `Open` and graceful `Stop` (`SIGTERM`) actions (plus `Stop all` when 2+ ports are running). Clicking a repo jumps to its space while keeping `Repos` open; hovering reveals a `Diff` button that switches spaces and flips the right drawer directly to `Changes`; clicking `>` expands changed files inline.
   - Window title tracks `<active space> · <branch>` (`setWindowTitle`); macOS Dock badge tracks `blocked + done` count (`setBadge`).
 
 ## Built from
@@ -48,7 +48,7 @@ A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built 
     - `agent-ui.js`: `spaceGroupMark`, `cleanAgentTitle`, `statusBadge`, `orderSpaceGroups`, `agentsSummaryTitle`, `activeFilterPill`, `navShortcutHint`, `peekButton`, `tailPreviewLine`, and `AgentTailCache` (event-driven `hc read` tail extractor tuned for Pi, Antigravity, Droid, Codex, and Claude Code).
     - `main.js`, `spaces.js`, `agents.js`, `menus.js`, `sidebar.js`, plus `eye.svg`, `eye-off.svg`, `image.svg`, `rotate-ccw.svg`.
   - `mods/sheet-pane-plus/`: Cloned from `0.1.20` `sheet-pane`; adds the `↓ Bottom` scrollback button (`arrow-down.svg`).
-  - `mods/git-sweep/`: Standalone `bare: true` right-panel mod (`main.js`, `mod.json`, `rotate-ccw.svg`) matching native `Files`/`Changes` styling (`32 px` header, flat hover rows, inline expandable file lists).
+  - `mods/git-sweep/`: Standalone `bare: true` right-panel mod (`main.js`, `ports.js`, `mod.json`, `rotate-ccw.svg`, `external-link.svg`) matching native `Files`/`Changes` styling (`32 px` header, aligned `28 px` icon rail across `Running ports`, `Needs commit`, and `Clean`, hairline section dividers, inline expandable file lists).
   - `mods/link-opener/`: Standalone terminal link handler (`mod.json`, `link.js`, `main.js`) caching previewed images under `~/.config/herdr-app/link-preview/`.
   - `mods/picker-plus/`: Cloned from `picker`; reads `shared("space.icons")` for space headers.
 - **Shipped mods used**: `files`, `changes`, `worktree`, `agents` (sort popup), `workspace-chrome` icons, `pane` icons.
