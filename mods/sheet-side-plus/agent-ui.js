@@ -3,7 +3,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, hc, run, shared, setShared, window } from "herdr";
+import { checking, hc, shared, setShared, window } from "herdr";
 import { iconTile } from "./icons.js";
 import { markFill } from "./spaces.js";
 
@@ -344,23 +344,6 @@ export class AgentTailCache {
       this.inflight.delete(address);
     }
   }
-}
-
-export function peekButton(t, address) {
-  return div()
-    .id(`peek-${address}`)
-    .p(2)
-    .rounded(4)
-    .flex_none()
-    .text_color(t.dim)
-    .cursor_pointer()
-    .hover(s => s.bg(t.hover).text_color(t.foreground))
-    .tooltip("Peek terminal without switching")
-    .on_click((_e, cx) => {
-      cx.stop_propagation();
-      run("terminal.peek", { terminal: address });
-    })
-    .child(svg("mods/sheet-side-plus/eye.svg").size(13));
 }
 
 export function tailPreviewLine(t, text, status) {

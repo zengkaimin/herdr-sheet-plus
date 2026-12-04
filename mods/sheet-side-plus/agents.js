@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
 import { iconTile } from "./icons.js";
-import { activeOnlyOn, toggleActiveOnly, cleanAgentTitle, spaceGroupMark, statusBadge, orderSpaceGroups, navShortcutHint, AgentTailCache, peekButton, tailPreviewLine } from "./agent-ui.js";
+import { activeOnlyOn, toggleActiveOnly, cleanAgentTitle, spaceGroupMark, statusBadge, orderSpaceGroups, navShortcutHint, AgentTailCache, tailPreviewLine } from "./agent-ui.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -220,16 +220,14 @@ export class AgentList {
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
       .when(this.hovered === a.address, el => el.child(
-        h_flex().gap(2).flex_none().items_center()
-          .child(peekButton(t, a.address))
-          .child(div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-            .hover(s => s.bg(t.hover).text_color(t.foreground))
-            .tooltip(a.pinned ? "Unpin" : "Pin to the top")
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              this.togglePin(a, cx);
-            })
-            .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13)))))
+        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.togglePin(a, cx);
+          })
+          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration)))
       .child(mark(t, a.status, byPriority && !a.pinned));
     const inner = v_flex().id(`agent-${a.address}`).px(8).rounded(7).flex_1().min_w(0)

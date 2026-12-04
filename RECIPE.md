@@ -1,6 +1,6 @@
 # Sheet Plus
 
-A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built for running multiple repositories and coding agents in parallel. It preserves the seamless native Sheet aesthetic while adding automatic project favicons and pinned spaces, an active-first Agents panel with live 1-line terminal tail previews and hover Peek, a native right-hand `Repos` panel (`Git Sweep` + 4-layer filtered local dev server `Ports`) alongside `Files` and `Changes`, a `↓ Bottom` scrollback pill in pane headers, and `Cmd+Click` inline image preview plus direct editor jump.
+A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built for running multiple repositories and coding agents in parallel. It preserves the seamless native Sheet aesthetic while adding automatic project favicons and pinned spaces, an active-first Agents panel with live 1-line terminal tail previews, a native right-hand `Repos` panel (`Git Sweep` + 4-layer filtered local dev server `Ports`) alongside `Files` and `Changes`, a `↓ Bottom` scrollback pill in pane headers, and `Cmd+Click` inline image preview plus direct editor jump.
 
 ![Sheet Plus](preview.png)
 
@@ -28,7 +28,7 @@ A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built 
   - `working`: Spinning ring (`spinner.svg`, `900 ms` native spin), floats above `idle`, shows a gently refreshed (every `15 s` while visible) 1-line live tail preview when not focused.
   - `idle`: Dimmed `6 px` hollow ring (`opacity: 0.55`), dimmed program icon (`opacity: 0.62`), compact single-line `27 px` row.
 - **Clicks, hovers, and keys**:
-  - Clicking an agent row focuses its pane (`pane.focus`). Hovering reveals its `⇧⌘1`–`⇧⌘5` shortcut hint, a `Peek` button (`terminal.peek` without switching spaces/tabs), and a `Pin` button (`terminal.pin`), while populating the tooltip with the full `120`-character tail line.
+  - Clicking an agent row focuses its pane (`pane.focus`). Hovering reveals its `Pin` button (`terminal.pin`) while showing its `⇧⌘1`–`⇧⌘5` shortcut hint and full `120`-character tail line in the tooltip.
   - Clicking `Active` toggles `shared("agents.activeOnly")`, hiding purely idle rows (with an inline `No active agents · Show all` reset if none are active).
   - Right-clicking a space opens the context menu with `Rename`, `Pin to top` / `Unpin`, `Set icon…` (native file picker), `Hide icon` / `Reset icon`, Git worktree actions, inline 6-swatch `Color` picker, and `Close`.
   - Clicking `↓ Bottom` in a pane header jumps the terminal viewport to the end (`terminal.scroll { to: "bottom" }`).
@@ -45,8 +45,8 @@ A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built 
   - `mods/sheet-tabs-plus/`: Cloned from `0.1.20` `sheet-tabs`; adds the `Repos` button next to `Files` and `Changes`, keeps `Repos` open across space switches, and registers `Git Sweep: Toggle Repos Panel` in Command Palette via `mod.json`'s `"palette"`.
   - `mods/sheet-side-plus/`: Cloned from `0.1.20` `sheet-side` with custom logic cleanly isolated in two modules for low-friction future Herdr upgrades:
     - `icons.js`: Project icon discovery (`.herdr-icon.*`, web favicons, Next.js `app/icon.*`, Tauri/Expo/desktop paths, pure-JS PNG-in-ICO extraction, macOS `/usr/bin/sips` conversion fallback), content-hashed cache under `~/.config/herdr-app/space-icons/`, overrides in `~/.config/herdr-app/space-icons.json`, `6 s` startup cache GC, and `iconTile()`.
-    - `agent-ui.js`: `spaceGroupMark`, `cleanAgentTitle`, `statusBadge`, `orderSpaceGroups`, `agentsSummaryTitle`, `activeFilterPill`, `navShortcutHint`, `peekButton`, `tailPreviewLine`, and `AgentTailCache` (event-driven `hc read` tail extractor tuned for Pi, Antigravity, Droid, Codex, and Claude Code).
-    - `main.js`, `spaces.js`, `agents.js`, `menus.js`, `sidebar.js`, plus `eye.svg`, `eye-off.svg`, `image.svg`, `rotate-ccw.svg`.
+    - `agent-ui.js`: `spaceGroupMark`, `cleanAgentTitle`, `statusBadge`, `orderSpaceGroups`, `agentsSummaryTitle`, `activeFilterPill`, `navShortcutHint`, `tailPreviewLine`, and `AgentTailCache` (event-driven `hc read` tail extractor tuned for Pi, Antigravity, Droid, Codex, and Claude Code).
+    - `main.js`, `spaces.js`, `agents.js`, `menus.js`, `sidebar.js`, plus `eye-off.svg`, `image.svg`, `rotate-ccw.svg`.
   - `mods/sheet-pane-plus/`: Cloned from `0.1.20` `sheet-pane`; adds the `↓ Bottom` scrollback button (`arrow-down.svg`).
   - `mods/git-sweep/`: Standalone `bare: true` right-panel mod (`main.js`, `ports.js`, `mod.json`, `rotate-ccw.svg`, `external-link.svg`) matching native `Files`/`Changes` styling (`32 px` header, aligned `28 px` icon rail across `Running ports`, `Needs commit`, and `Clean`, hairline section dividers, inline expandable file lists).
   - `mods/link-opener/`: Standalone terminal link handler (`mod.json`, `link.js`, `main.js`) caching previewed images under `~/.config/herdr-app/link-preview/`.
@@ -69,6 +69,6 @@ A calm, high-efficiency upgrade to Herdr `0.1.20`'s Sheet (`main`) layout built 
 - `herdr-app check` passes with exit code `0` on all six mods: `sheet-tabs-plus`, `sheet-side-plus`, `sheet-pane-plus`, `picker-plus`, `git-sweep`, and `link-opener`.
 - `herdr-app do layout.switch '{"name":"sheet-plus"}'` switches cleanly and `herdr-app status` reports `"layout": "sheet-plus"` and `"errors": []`.
 - Spaces with project favicons display crisp `18×18` icons (and `Settings → Look → Space marks` toggles live between `Project`, `Color`, and `Letter`); right-clicking a space can pin it to top and set/hide/reset its icon.
-- Agents panel groups spaces with aligned `14×14` marks and vertical guide lines, floats active groups above idle, displays 1-line live tail previews under non-focused `blocked`/`done`/`working` rows, peeks terminals on hover without switching spaces, and toggles idle visibility with `Active`.
+- Agents panel groups spaces with aligned `14×14` marks and vertical guide lines, floats active groups above idle, displays 1-line live tail previews under non-focused `blocked`/`done`/`working` rows, and toggles idle visibility with `Active`.
 - Clicking `Repos` next to `Files` and `Changes` (or `⇧⌘P` → `Git Sweep: Toggle Repos Panel`) opens the seamless right-hand `Repos` drawer listing uncommitted/unpushed repos with inline expandable file lists and hover `Diff` jumping directly into `Changes`.
 - Scrolling up in a terminal reveals the `↓ Bottom` pill in the pane header; `Cmd+Click` on a local image opens a right split preview and on a source file opens in the editor.
