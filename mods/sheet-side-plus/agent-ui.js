@@ -192,6 +192,7 @@ const CHROME_LINE = [
   /\s+[•·]\s+~\/.*$/,
   /^●\s*\[\d{2}:\d{2}:\d{2}\]/,
   /^Worked\s+for\s+\d/i,
+  /Heads up,\s+you have less than\s+\d+%\s+of your\s+[\w-]+\s+limit left/i,
   /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿]\s+/,
   /^[\s∶:.·•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿⏳🔄]*(?:thinking|working|loading|generating|processing|pondering|reasoning|streaming)[\s.…·]*(?:\([^)]*\))?$/i,
 ];
