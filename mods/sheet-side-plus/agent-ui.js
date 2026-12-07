@@ -18,7 +18,10 @@ export function escapeRegex(text) {
 }
 
 // Strips redundant space-name suffixes/prefixes in grouped view ("task | acme-web" -> "task",
-// "π - pulse-api" -> "Pi") and normalizes raw process names ("agy" -> "Antigravity").
+// "π - pulse-api" -> "Pi") and normalizes raw process names or CLI flag titles
+// ("agy --conversation=5b..." -> "Antigravity").
+const RAW_CLI_TITLE = /^(?:agy|antigravity|claude|codex|pi|droid|opencode|gemini|grok|hermes|kiro-cli|qodercli|goose|amp|crush|omp|pig)\s+--?[a-z0-9]/i;
+
 export function cleanAgentTitle(raw, spaceName, program) {
   let text = (raw ?? "").trim();
   const progName = program?.name?.trim() || "";
@@ -32,7 +35,13 @@ export function cleanAgentTitle(raw, spaceName, program) {
     }
   }
   if (!text) return progName || raw || "";
-  if (program?.key && text.toLowerCase() === program.key.toLowerCase() && progName) return progName;
+  if (progName && RAW_CLI_TITLE.test(text)) return progName;
+  if (program?.key) {
+    const lower = text.toLowerCase();
+    const key = program.key.toLowerCase();
+    if (lower === key && progName) return progName;
+    if (progName && lower.startsWith(`${key} -`)) return progName;
+  }
   if (text === "agy" && progName) return progName;
   if ((text === "π" || text === "pi") && progName) return progName;
   return text;
@@ -76,8 +85,8 @@ export function statusBadge(t, status, compact = false) {
   }
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
-  const dot = div().size(6).rounded_full();
-  if (status === "idle") return slot.child(dot.border(1.25).border_color(t.idle ?? t.dim).opacity(0.55));
+  const dot = div().size(5.5).rounded_full();
+  if (status === "idle") return slot.child(dot.border(1.25).border_color(t.idle ?? t.dim).opacity(0.45));
   return status === "done" ? slot.child(dot.bg(t.done)) : slot;
 }
 
@@ -104,7 +113,7 @@ export function orderSpaceGroups(groups) {
 }
 
 export function groupDivider(t) {
-  return div().mx(8).my(6).h(1).flex_none().bg(t.border).opacity(0.65);
+  return div().mx(8).my(7).h(1).flex_none().bg(t.border).opacity(0.6);
 }
 
 export function rowTint(t, status, focused) {
@@ -114,9 +123,11 @@ export function rowTint(t, status, focused) {
   return null;
 }
 
-export function guideColor(t, status) {
-  if (status === "blocked") return t.blocked + "75";
+export function guideColor(t, status, focused = false) {
+  if (focused) return t.accent;
+  if (status === "blocked") return t.blocked + "80";
   if (status === "done") return t.done + "75";
+  if (status === "working") return t.working + "65";
   return t.border;
 }
 
@@ -129,23 +140,26 @@ export function navShortcutHint(index) {
 export function agentsSummaryTitle(t, list) {
   const blocked = list.filter(a => a.status === "blocked").length;
   const done = list.filter(a => a.status === "done").length;
-  const working = list.filter(a => a.status === "working").length;
   return h_flex().gap(6).items_center()
     .child("Agents")
     .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
     .when(blocked > 0, el => el.child(div().text_color(t.blocked).child(`· ${blocked} need`)))
-    .when(done > 0, el => el.child(div().text_color(t.done).child(`· ${done} done`)))
-    .when(working > 0 && blocked === 0, el => el.child(div().text_color(t.working).child(`· ${working} run`)));
+    .when(done > 0 && blocked === 0, el => el.child(div().text_color(t.done).child(`· ${done} done`)));
 }
 
 export function activeFilterPill(t, list = []) {
   const on = activeOnlyOn();
-  const activeCount = list.filter(a => a.status && a.status !== "idle").length;
+  const blocked = list.filter(a => a.status === "blocked").length;
+  const done = list.filter(a => a.status === "done").length;
+  const working = list.filter(a => a.status === "working").length;
+  const activeCount = blocked + done + working;
+  const dotColor = blocked > 0 ? t.blocked : done > 0 ? t.done : working > 0 ? t.working : null;
   const label = activeCount > 0 ? `Active ${activeCount}` : "Active";
   return h_flex()
     .id("sheet-agents-active-filter")
     .h(20)
     .px(6)
+    .gap(5)
     .flex_none()
     .items_center()
     .rounded(5)
@@ -160,6 +174,7 @@ export function activeFilterPill(t, list = []) {
       toggleActiveOnly();
       cx.notify();
     })
+    .when(Boolean(dotColor), el => el.child(div().size(5).rounded_full().flex_none().bg(on ? t.accent : dotColor)))
     .child(label);
 }
 
@@ -167,20 +182,27 @@ export function activeFilterPill(t, list = []) {
 
 const RULE_LINE = /^[\s─━═\-╭╮╰╯│┃┌┐└┘├┤┬┴┼=~_*]+$/;
 const PROMPT_ONLY = /^│?\s*[>›❯$%#]\s*│?$/;
+const STATUS_BAR_LINE = /^[\s─━═\-╭╮╰╯│┃┌┐└┘├┤┬┴┼∶:.·•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿⏳🔄]+(?:working|thinking|loading|generating|processing|pondering|reasoning|streaming|running)(?:[\s─━═\-╭╮╰╯│┃┌┐└┘├┤┬┴┼.…·\dsm]*(?:\([^)]*\))?[\s─━═\-╭╮╰╯│┃┌┐└┘├┤┬┴┼.…·]*)?$/i;
 const FOOTER_BOUNDARY = [
   /^╭[─━]+╮$/,
   /^[─━═]{12,}$/,
+  STATUS_BAR_LINE,
   /^›\s*Ask\b/i,
   /^>\s*Try\b/i,
   /^Auto\s*\(/,
   /^Worked\s+for\s+\d/i,
 ];
 const CHROME_LINE = [
+  STATUS_BAR_LINE,
   /\?\s*for shortcuts/i,
+  /\bf2 to view\b/i,
   /\besc to (?:cancel|interrupt|stop)\b/i,
   /\bpress\s+esc\s+to\s+(?:stop|cancel|interrupt)\b/i,
   /\bshift\+tab\b/i,
   /\bfor agents\b/i,
+  /\bctrl\+o to expand\b/i,
+  /^\[hc\]\s+only its screen\b/i,
+  /^Took\s+[\d.]+(?:ms|s|m)\b/i,
   /^↑[\d.]+[kKmM]?\s+↓[\d.]+/,
   /\[[█▓▒░=■□#\-\s]{4,}\]/,
   /^\[⏱/,
@@ -190,6 +212,7 @@ const CHROME_LINE = [
   /\baccept edits\b/i,
   /^~\/.*\s+[•·]\s+/,
   /\s+[•·]\s+~\/.*$/,
+  /^auto\s+[•·]\s+/i,
   /^●\s*\[\d{2}:\d{2}:\d{2}\]/,
   /^Worked\s+for\s+\d/i,
   /Heads up,\s+you have less than\s+\d+%\s+of your\s+[\w-]+\s+limit left/i,
@@ -279,7 +302,6 @@ export function extractTailLine(rawText, status) {
 
 const TAIL_CONCURRENCY = 3;
 const HOVER_TTL_MS = 10000;
-const WORKING_TTL_MS = 15000;
 
 export class AgentTailCache {
   constructor(persist) {
@@ -295,23 +317,20 @@ export class AgentTailCache {
   }
 
   // Called during render with fresh cx:
-  // - blocked/done: fetched once per (status, seq) change + 1.2s settle re-check
-  // - working (non-focused): fetched once on start, refreshed at most every 15s while visible
+  // Only fetch inline previews for blocked/done agents (working rows stay calm single-line;
+  // hovering any row still fetches lazily via onHover for the tooltip).
   sync(list, cx) {
     if (!this.persist || !cx || checking() || window()?.visible === false) return;
-    const now = Date.now();
     const live = new Set();
     for (const a of list) {
       live.add(a.address);
       const isUrgent = a.status === "blocked" || a.status === "done";
-      const isBgWorking = a.status === "working" && !a.focused;
-      if (!isUrgent && !isBgWorking) continue;
+      if (!isUrgent) continue;
       const key = `${a.status}:${a.seq ?? 0}`;
       const cur = this.entries.get(a.address);
       if (this.inflight.has(a.address)) continue;
-      if (isUrgent && cur?.key === key) continue;
-      if (isBgWorking && cur?.key === key && now - cur.at < WORKING_TTL_MS) continue;
-      this.enqueue(a.address, a.status, key, isUrgent, cx);
+      if (cur?.key === key) continue;
+      this.enqueue(a.address, a.status, key, true, cx);
     }
     for (const addr of this.entries.keys()) {
       if (!live.has(addr)) this.entries.delete(addr);
@@ -380,11 +399,11 @@ export function tailPreviewLine(t, text, status) {
   return div()
     .pl(21)
     .pr(4)
-    .pb(3)
+    .pb(4)
     .min_w(0)
     .truncate()
     .text_size(11)
-    .text_color(status === "blocked" ? t.blocked : t.dim)
-    .opacity(status === "blocked" ? 0.92 : 0.85)
+    .text_color(status === "blocked" ? t.blocked : t.muted)
+    .opacity(status === "blocked" ? 0.92 : 0.82)
     .child(text);
 }

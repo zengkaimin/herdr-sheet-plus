@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, terminals, panes, focused, spaces, hc, run, openOverlay, shared, setAgentOrder, window, layoutOptions } from "herdr";
 import { iconTile } from "./icons.js";
 import { activeOnlyOn, toggleActiveOnly, cleanAgentTitle, spaceGroupMark, statusBadge, orderSpaceGroups, groupDivider, rowTint, guideColor, navShortcutHint, AgentTailCache, tailPreviewLine } from "./agent-ui.js";
 
@@ -78,6 +78,7 @@ export class AgentList {
     this.persist = persist;
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.folded = new Set();
+    this.hoveredGroup = null;
     this.pendingPins = new Map();
     this.writingPins = new Set();
     this.restoringPins = new Set();
@@ -200,16 +201,18 @@ export class AgentList {
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     const idleRow = a.status === "idle" && !a.focused && this.hovered !== a.address;
     const tail = this.tails.get(a.address);
-    const showTail = Boolean(tail) && (a.status === "blocked" || a.status === "done" || a.status === "working") && !a.focused;
+    const showTail = Boolean(tail) && (a.status === "blocked" || a.status === "done") && !a.focused;
     const metaTip = [a.space_name, cleanDetail, machine, shortcut].filter(Boolean).join(" · ");
     const tip = tail ? `${metaTip}\n${tail}` : metaTip;
     const topLine = h_flex().h(26).gap(7).w_full().min_w(0).items_center()
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none()
-        .when(idleRow, icon => icon.opacity(0.62)).child(pic)
+        .when(idleRow, icon => icon.opacity(0.58)).child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
         .when(full && Boolean((shared("space.icons") ?? {})[a.space]), el => el.child(iconTile(shared("space.icons")[a.space], 13, 3.5, t)))
-        .child(div().min_w(0).max_w(full && cleanDetail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
+        .child(div().min_w(0).max_w(full && cleanDetail ? 112 : 200).truncate()
+          .when(a.focused, el => el.font_medium())
+          .text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
         .when(full && Boolean(cleanDetail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${cleanDetail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
@@ -223,12 +226,13 @@ export class AgentList {
         div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => {
             cx.stop_propagation();
             this.togglePin(a, cx);
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration)))
+      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11).text_color(t.dim).opacity(idleRow ? 0.8 : 1).child(duration)))
       .child(mark(t, a.status, byPriority && !a.pinned));
     const tint = rowTint(t, a.status, a.focused);
     const inner = v_flex().id(`agent-${a.address}`).px(8).rounded(7).flex_1().min_w(0)
@@ -244,12 +248,16 @@ export class AgentList {
         } else if (this.hovered === a.address) this.hovered = null;
         cx.notify();
       })
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        openOverlay({ mod: "menu", kind: "popup", width: 210, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
+      })
       .on_click(() => run("pane.focus", { pane: a.pane }))
       .child(topLine)
       .when(showTail, el => el.child(tailPreviewLine(t, tail, a.status)));
     if (!indented) return inner;
-    return h_flex().flex_none().pl(14).items_stretch()
-      .child(div().w(1).mr(4).flex_none().bg(guideColor(t, a.status)))
+    return h_flex().flex_none().pl(14).py(0.5).items_stretch()
+      .child(div().w(a.focused ? 2 : 1).mr(a.focused ? 3 : 4).flex_none().rounded(1).bg(guideColor(t, a.status, a.focused)))
       .child(inner);
   }
 
@@ -367,12 +375,18 @@ export class AgentList {
       if (isSpaceActive) sawActiveSpace = true;
       const needsDivider = !byPriority && id !== "pinned" && !active && sawActiveSpace && !addedIdleDivider;
       if (needsDivider) addedIdleDivider = true;
-      const header = h_flex().id(`agent-section-${id}`).mt(needsDivider ? 0 : 4).h(24).px(8).gap(7).flex_none().items_center().text_size(11.5)
-        .text_color(idle ? t.muted : isSpaceActive ? t.foreground : (t[state] ?? t.dim))
+      const headerHovered = this.hoveredGroup === id;
+      const header = h_flex().id(`agent-section-${id}`).mt(needsDivider ? 0 : 6).h(24).px(8).gap(7).flex_none().items_center().text_size(11.5)
+        .text_color(idle ? t.muted : isSpaceActive ? t.foreground : (t[state] ?? t.muted))
         .when(Boolean(groupMark), el => el.child(groupMark))
         .child(div().font_medium().truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
         .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
+        .on_hover((over, cx) => {
+          if (over) this.hoveredGroup = id;
+          else if (this.hoveredGroup === id) this.hoveredGroup = null;
+          cx.notify();
+        })
         .on_click((_e, cx) => {
           if (idle) {
             this.idleOpen = !open;
@@ -383,7 +397,7 @@ export class AgentList {
         })
         .child(div().flex_1())
         .when(!open && !byPriority && topState && topState !== "idle", el => el.child(mark(t, topState, true)))
-        .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
+        .when(!open || idle || headerHovered, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.dim).opacity(headerHovered ? 0.95 : 0.7)));
       const choices = helperChoices();
       const indentChild = !byPriority && id !== "pinned";
       const children = [];
