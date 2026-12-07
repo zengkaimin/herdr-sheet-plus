@@ -142,7 +142,8 @@ export default class Picker extends View {
 
   glyph(t, st) {
     if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-    return div().w(12).flex_none().text_color(t[st] ?? t.dim).child(st === "idle" ? "○" : st ? "●" : "·");
+    const color = st === "blocked" ? t.accent : (t[st] ?? t.dim);
+    return div().w(12).flex_none().text_color(color).child(st === "idle" ? "○" : st ? "●" : "·");
   }
 
   render() {
@@ -268,7 +269,7 @@ export default class Picker extends View {
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status))
         .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
-        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
+        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.accent).child("waiting")))
         .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
         .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
     };

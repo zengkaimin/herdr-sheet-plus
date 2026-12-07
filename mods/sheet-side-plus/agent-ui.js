@@ -70,24 +70,25 @@ export function spaceGroupMark(spaceId, label, t) {
     .child(glyph);
 }
 
-// Status indicator with clear visual hierarchy:
-// Needs you (blocked pill) > Done (green pill) > Working (spinner) > Idle (subtle hollow ring).
+// Calm status indicator with minimal hierarchy (zero harsh red or "!" symbols):
+// Waiting (theme accent pill/dot) > Done (green pill/dot) > Working (spinner) > Idle (subtle hollow ring).
 export function statusBadge(t, status, compact = false) {
-  if (status === "blocked") {
-    return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
-      .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold()
-      .child(compact ? "!" : "Needs you");
+  if (status === "blocked" && !compact) {
+    return h_flex().h(18).px(6).flex_none().items_center().justify_center().rounded(5)
+      .bg(t.accent + "1c").text_color(t.accent).text_size(10.5).font_medium()
+      .child("Waiting");
   }
   if (status === "done" && !compact) {
     return h_flex().h(18).px(6).flex_none().items_center().justify_center().rounded(5)
-      .bg(t.done + "24").text_color(t.done).text_size(10.5).font_semibold()
+      .bg(t.done + "1a").text_color(t.done).text_size(10.5).font_medium()
       .child("Done");
   }
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
+  if (status === "blocked") return slot.child(div().size(6).rounded_full().bg(t.accent));
   const dot = div().size(5.5).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.25).border_color(t.idle ?? t.dim).opacity(0.45));
-  return status === "done" ? slot.child(dot.bg(t.done)) : slot;
+  return status === "done" ? slot.child(div().size(6).rounded_full().bg(t.done)) : slot;
 }
 
 // Keep pinned groups first, float space groups with active agents (blocked > done > working)
@@ -118,16 +119,16 @@ export function groupDivider(t) {
 
 export function rowTint(t, status, focused) {
   if (focused) return t.selected;
-  if (status === "blocked") return t.blocked + "16";
-  if (status === "done") return t.done + "14";
+  if (status === "blocked") return t.accent + "12";
+  if (status === "done") return t.done + "12";
   return null;
 }
 
 export function guideColor(t, status, focused = false) {
   if (focused) return t.accent;
-  if (status === "blocked") return t.blocked + "80";
-  if (status === "done") return t.done + "75";
-  if (status === "working") return t.working + "65";
+  if (status === "blocked") return t.accent + "75";
+  if (status === "done") return t.done + "70";
+  if (status === "working") return t.working + "60";
   return t.border;
 }
 
@@ -143,7 +144,7 @@ export function agentsSummaryTitle(t, list) {
   return h_flex().gap(6).items_center()
     .child("Agents")
     .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
-    .when(blocked > 0, el => el.child(div().text_color(t.blocked).child(`· ${blocked} need`)))
+    .when(blocked > 0, el => el.child(div().text_color(t.accent).child(`· ${blocked} wait`)))
     .when(done > 0 && blocked === 0, el => el.child(div().text_color(t.done).child(`· ${done} done`)));
 }
 
@@ -153,7 +154,7 @@ export function activeFilterPill(t, list = []) {
   const done = list.filter(a => a.status === "done").length;
   const working = list.filter(a => a.status === "working").length;
   const activeCount = blocked + done + working;
-  const dotColor = blocked > 0 ? t.blocked : done > 0 ? t.done : working > 0 ? t.working : null;
+  const dotColor = blocked > 0 ? t.accent : done > 0 ? t.done : working > 0 ? t.working : null;
   const label = activeCount > 0 ? `Active ${activeCount}` : "Active";
   return h_flex()
     .id("sheet-agents-active-filter")
@@ -403,7 +404,7 @@ export function tailPreviewLine(t, text, status) {
     .min_w(0)
     .truncate()
     .text_size(11)
-    .text_color(status === "blocked" ? t.blocked : t.muted)
-    .opacity(status === "blocked" ? 0.92 : 0.82)
+    .text_color(status === "blocked" ? t.accent : t.muted)
+    .opacity(status === "blocked" ? 0.88 : 0.82)
     .child(text);
 }

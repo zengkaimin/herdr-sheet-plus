@@ -6,7 +6,8 @@ import { activeOnlyOn, toggleActiveOnly, cleanAgentTitle, spaceGroupMark, status
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
-const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
+const sections = { blocked: "Waiting", done: "Done", working: "Working", idle: "Idle" };
+const statusTone = (t, st) => st === "blocked" ? t.accent : t[st];
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
 
 // Keep the same title rules as the shipped Agents list.
@@ -216,7 +217,7 @@ export class AgentList {
         .when(full && Boolean(cleanDetail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${cleanDetail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-        .text_size(11).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
+        .text_size(11).text_color(folded ? statusTone(t, helperStatus) ?? t.dim : t.dim)
         .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
@@ -377,7 +378,7 @@ export class AgentList {
       if (needsDivider) addedIdleDivider = true;
       const headerHovered = this.hoveredGroup === id;
       const header = h_flex().id(`agent-section-${id}`).mt(needsDivider ? 0 : 6).h(24).px(8).gap(7).flex_none().items_center().text_size(11.5)
-        .text_color(idle ? t.muted : isSpaceActive ? t.foreground : (t[state] ?? t.muted))
+        .text_color(idle ? t.muted : isSpaceActive ? t.foreground : (statusTone(t, state) ?? t.muted))
         .when(Boolean(groupMark), el => el.child(groupMark))
         .child(div().font_medium().truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
