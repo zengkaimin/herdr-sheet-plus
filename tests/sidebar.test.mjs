@@ -2,7 +2,7 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import * as tasks from '../mods/sheet-side-plus/tasks.js';
-import {sessionSections, navigationOrder, orderSpaceGroups, sectionOpen} from '../mods/sheet-side-plus/sessions.js';
+import {sessionSections, navigationOrder, orderSpaceGroups, sectionOpen, blockKey} from '../mods/sheet-side-plus/sessions.js';
 import {loadView} from './view.mjs';
 
 const pi = {agent:true, name:'Pi', key:'pi'};
@@ -111,32 +111,130 @@ test('a busy task stays visible through repeated rounds, then appears once in hi
   }
 });
 
-test('hover actions stop propagation and rename the intended pane without changing focus or pin state',()=>{
-  // Exercise the real GPUI click handlers without touching a live Herdr pane.
-  const src = readFileSync('mods/sheet-side-plus/agents.js','utf8')
+// Exercise the actual view callbacks with no access to live terminals.
+function nameFixture(pane_name=null, label=pane_name || 'Pi · 2') {
+  const src=readFileSync('mods/sheet-side-plus/agents.js','utf8')
     .replace(/^import .*$/gm,'').replace('export const groupedBySpace','const groupedBySpace')
     .replace('export class AgentList','return class AgentList');
-  const clicks = new Map(), calls = [];
+  const live=[{...agent,address:'a',pane:'p7',pane_name,since:1,status:'idle',space:'s',space_name:'Demo'}];
+  const events=new Map(), calls=[], texts=[], inputs=[];
+  let stopped=0;
+  const cx={stop_propagation(){stopped++;},notify(){},focus_handle:()=>({})};
   function element() {
     let id;
-    const el = new Proxy({}, {get:(_,key)=>(...args)=>{
-      if (key==='id') id=args[0];
-      if (key==='when' && args[0]) args[1](el);
-      if (key==='on_click') clicks.set(id,args[0]);
+    const el=new Proxy({}, {get:(_,key)=>(...args)=>{
+      if(key==='id') id=args[0];
+      if(key==='child' && typeof args[0]==='string') texts.push(args[0]);
+      if(key==='when' && args[0]) args[1](el);
+      if(key.startsWith('on_')) events.set(id+'/'+key,args.at(-1));
       return el;
     }});
     return el;
   }
-  const deps = {div:element,svg:element,h_flex:element,v_flex:element,statusBadge:element,
+  const InputState={new({value,placeholder}){
+    const input={text:value,placeholder,value(){return this.text;},set_selected_range(r){this.range=r;},
+      on(k,f){this[k==='blur'?'lost':k]=f;},focus(){this.focused=true;},blur(){this.focused=false;this.lost?.({},cx);},release(){this.released=true;}};
+    inputs.push(input);
+    return input;
+  }};
+  const deps={div:element,svg:element,h_flex:element,v_flex:element,statusBadge:element,
+    InputState,Input:{new:element},projectMark:element,tailPreviewLine:element,readable:x=>x,agents:()=>live,
+    ...tasks,sessionSections,navigationOrder,orderSpaceGroups,sectionOpen,blockKey,
+    localStorage:{getItem:()=>null},AgentTailCache:class {get(){return ''; }sync(){}},
+    terminals:()=>[],panes:()=>[],spaces:()=>[],layoutOptions:()=>({}),focused:()=>null,
+    shared:()=> 'grouped',activeOnlyOn:()=>false,setAgentOrder:()=>{},spaceGroupMark:()=>null,groupDivider:element,
     navShortcutHint:()=>'',rowTint:()=>null,run:(...args)=>calls.push(args)};
   const AgentList=new Function(...Object.keys(deps),src)(...Object.values(deps));
-  const ctx={hovered:'a',tails:{get:()=>''},togglePin:()=>calls.push('pin')};
-  AgentList.prototype.row.call(ctx,{}, {...agent,address:'a',pane:'p7',since:1,status:'working'},
-    {project:'Demo',label:'Pi · 2'},[],42,false,false,false);
-  let stopped=false;
-  clicks.get('name-a')({}, {stop_propagation(){stopped=true;}});
-  assert.equal(stopped,true);
-  assert.deepEqual(calls,[['pane.rename',{pane:'p7'}]]);
+  const list=new AgentList(cx,false);
+  const draw=(single=true)=>{
+    events.clear();texts.length=0;
+    list.hovered='a';
+    list.row({},live[0],{project:'Demo',label},[],42,false,false,false,false,0,single);
+  };
+  const click=()=>events.get('name-a/on_click')({},cx);
+  draw();click();
+  assert.equal(stopped,1);
+  assert.deepEqual(calls,[],'the pencil must not open a prompt or switch panes');
+  draw();
+  return {events,calls,texts,inputs,live,cx,list,draw,click};
+}
+
+test('pencil edits below the project and submits the exact pane name once',()=>{
+  const {events,calls,texts,inputs:[input],cx}=nameFixture();
+  assert.ok(texts.includes('Demo'));
+  assert.ok(!events.has('agent-a/on_click'));
+  assert.equal(input.text,'Pi · 2');assert.ok(input.focused);
+  input.text='  地图定位 🗺️  ';input.submit({},cx);input.submit({},cx);
+  assert.deepEqual(calls,[['pane.rename',{pane:'p7',name:'地图定位 🗺️'}]]);
+  assert.ok(!input.focused && input.released);
+});
+
+test('a displayed title stays automatic until the user actually edits it',()=>{
+  for (const label of ['Pi · 2','地图定位 🗺️','feature/maps · 3']) {
+    const {calls,inputs:[input],cx}=nameFixture(null,label);
+    assert.equal(input.text,label);
+    assert.deepEqual(input.range,{start:label.length,end:label.length});
+    input.submit({},cx);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('typing appends to the existing task name without replacing it',()=>{
+  const original='地图定位 🌍';
+  const {calls,inputs:[input],cx}=nameFixture(original);
+  const {start,end}=input.range;
+  input.text=input.text.slice(0,start)+'排查'+input.text.slice(end);
+  input.submit({},cx);
+  assert.deepEqual(calls,[['pane.rename',{pane:'p7',name:original+'排查'}]]);
+});
+
+test('preserve the existing override and allow clearing it in grouped rows',()=>{
+  const name='处理 🌱';
+  const {calls,inputs:[input],cx,draw}=nameFixture(name);
+  draw(false);
+  assert.equal(input.text,name);assert.deepEqual(input.range,{start:name.length,end:name.length});
+  input.text='  ';input.submit({},cx);
+  assert.deepEqual(calls,[['pane.rename',{pane:'p7',name:''}]]);
+});
+
+test('Escape, an outside click and blur all discard the draft',()=>{
+  for(const event of ['on_key_down','on_mouse_down_out','blur']) {
+    const {events,calls,inputs:[input],list,cx}=nameFixture('Original');
+    input.text='Draft';
+    if(event==='blur') input.lost({},cx);
+    else events.get('task-name-a/'+event)({key:'escape'},cx);
+    assert.ok(!list.edit);assert.ok(input.released);
+    input.submit({},cx);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('editing an older session preserves its position across status changes and closes on removal',()=>{
+  const {list,inputs:[input],cx,live,calls}=nameFixture();
+  input.lost({},cx);
+  list.idleOpen=true;
+  live.push({...live[0],space:'other',pane:'p8',address:'b',status:'working'});
+  list.rows({},false,cx);
+  list.beginName(live[0],cx);
+  const edit=list.edit;
+  edit.input.text='work in progress';
+  list.rows({},false,cx);
+  const index=list.editAt;
+  assert.ok(index>0);
+  live[0].status='blocked';live[1].status='idle';
+  list.rows({},false,cx);
+  assert.equal(list.editAt,index);assert.equal(list.edit.input.text,'work in progress');
+  live.shift();list.rows({},false,cx);
+  assert.equal(list.edit,null);assert.ok(edit.input.released);
+  assert.deepEqual(calls,[]);
+});
+
+test('stale input cannot rename a replaced pane or overwrite a newer name',()=>{
+  for(const change of [{address:'another'},{pane:'p8'},{pane_name:'Changed elsewhere'}]) {
+    const {calls,inputs:[input],live,cx}=nameFixture('Original');
+    Object.assign(live[0],change);input.text='Draft';input.submit({},cx);
+    assert.deepEqual(calls,[]);
+  }
 });
 
 test('pinned, active-only and priority modes retain their independent groups',()=>{

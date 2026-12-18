@@ -161,7 +161,11 @@ export default class SheetSide extends View {
     const rows = this.agents.rows(t, narrow, cx);
     const focusedAgent = list.find(a => a.focused)?.address ?? null;
     // Background status changes must not move a manually scrolled list.
-    if (!narrow && focusedAgent !== this.revealedAgent && this.agents.activeAt >= 0 && !this.agents.hovered) {
+    const {edit, editAt} = this.agents;
+    if (edit) {
+      if (edit.revealedAt !== editAt) this.agentScroll.scroll_to_item(editAt);
+      edit.revealedAt = editAt;
+    } else if (!narrow && focusedAgent !== this.revealedAgent && this.agents.activeAt >= 0 && !this.agents.hovered) {
       this.agentScroll.scroll_to_item(Math.max(0, this.agents.activeAt - 1));
     }
     this.revealedAgent = focusedAgent;

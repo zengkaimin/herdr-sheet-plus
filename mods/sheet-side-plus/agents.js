@@ -1,5 +1,5 @@
 import { div, image, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, openOverlay, shared, setAgentOrder, window, layoutOptions } from "herdr";
 import { projectMark, readable } from './marks.js';
 import { activeOnlyOn, toggleActiveOnly, spaceGroupMark, statusBadge, groupDivider, rowTint, guideColor, navShortcutHint, AgentTailCache, tailPreviewLine } from "./agent-ui.js";
@@ -57,6 +57,8 @@ const saveHelperChoices = choices => localStorage.setItem("helpers.folded", JSON
 export class AgentList {
   constructor(cx, persist) {
     this.persist = persist;
+    this.editFocus = cx.focus_handle();
+    this.edit = null;
     this.idleOpen = localStorage.getItem("sheet.idle.open") === "true";
     this.folded = new Set();
     this.expandedSessions = new Set();
@@ -166,6 +168,57 @@ export class AgentList {
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
 
+  beginName(a, cx, label) {
+    if (this.edit) this.endName(this.edit, cx);
+    this.hovered = null;
+    const original = a.pane_name ?? '';
+    // Keep the displayed title editable without turning it into a manual override on Enter.
+    const initial = original || label || '';
+    const input = InputState.new({ value:initial, placeholder:'Task name' });
+    const edit = { address:a.address, pane:a.pane, original, initial, input };
+    this.edit = edit;
+    input.on('submit', (_e, cx) => this.endName(edit, cx, true));
+    input.on('blur', (_e, cx) => this.endName(edit, cx, false, true));
+    input.focus();
+    input.set_selected_range({start:initial.length, end:initial.length});
+    cx.notify();
+  }
+
+  endName(edit, cx, save = false, blurred = false) {
+    // Blur can follow submit or a click on a different pencil.
+    if (edit !== this.edit) return;
+    this.edit = null;
+    const name = save ? edit.input.value().trim() : edit.original;
+    if (!blurred) edit.input.blur();
+    edit.input.release();
+    if (name !== edit.initial.trim() && name !== edit.original && agents().some(a => a.address === edit.address &&
+        a.pane === edit.pane && (a.pane_name ?? '') === edit.original)) {
+      run('pane.rename', {pane:edit.pane, name});
+    }
+    cx.notify();
+  }
+
+  nameRow(t, a, project, full, indented, status) {
+    const edit = this.edit;
+    // Grouped rows already have a project heading. No focus, menu or hover
+    // handlers from the normal agent row should surround the text field.
+    return v_flex().id('task-name-'+a.address).flex_none().min_w(0).px(8).pb(4).pt(full ? 0 : 2)
+      .track_focus(this.editFocus)
+      .on_key_down((e, cx) => {
+        if (e.key !== 'escape') return;
+        cx.stop_propagation();
+        this.endName(edit, cx);
+      })
+      .on_mouse_down_out((_e, cx) => this.endName(edit, cx))
+      .when(full, el => el.child(h_flex().h(26).items_center().gap(5)
+        .child(projectMark(a.space,a.space_name,t,14))
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(project))
+        .when(status !== 'idle', row => row.child(mark(t,status)))))
+      .child(h_flex().ml(indented ? 14 : full ? 19 : 0).min_w(0).h(27).px(6).items_center()
+        .border_1().border_color(t.accent).rounded(5).bg(t.background).cursor_text()
+        .child(Input.new(edit.input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground)));
+  }
+
   row(t, a, { label, project }, members, now, byPriority, folded, forced, indented = false, navIdx = -1, single = false, displayState = a.status) {
     const toggle = (_e, cx) => {
       cx.stop_propagation();
@@ -175,9 +228,11 @@ export class AgentList {
     const duration = age(Math.max(0, now - (a.since ?? this.changed[a.address].at)));
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     const full = byPriority || a.pinned || single;
+    if (this.edit?.address === a.address && this.edit.pane === a.pane)
+      return this.nameRow(t, a, project, full, indented, displayState);
     const pic = full ? null : appIcon(a.program, 14, t);
     const title = full ? project || label : label;
-    const named = label !== a.program?.name && !label.startsWith(a.program?.name+' · ');
+    const named = !!a.pane_name || (label !== a.program?.name && !label.startsWith(a.program?.name+' · '));
     const showTask = full && named && label !== title;
     const shortcut = navShortcutHint(navIdx);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
@@ -209,9 +264,9 @@ export class AgentList {
       .when(this.hovered === a.address, el => el.child(h_flex().w(40).flex_none().items_center()
         .child(h_flex().id('name-'+a.address).w(20).h(22).items_center().justify_center().rounded(4).cursor_pointer()
           .text_color(t.muted).hover(s => s.bg(t.selected).text_color(t.foreground))
-          .tooltip('Name this task · rename pane')
+          .tooltip('Name task').accessibility_label('Name task')
           .on_mouse_down('left', (_e,cx) => cx.stop_propagation())
-          .on_click((_e,cx) => {cx.stop_propagation(); run('pane.rename',{pane:a.pane});})
+          .on_click((_e,cx) => { cx.stop_propagation(); this.beginName(a, cx, label); })
           .child(svg('mods/workspace-chrome/square-pen.svg').size(13)))
         .child(h_flex().id(`pin-${a.address}`).w(20).h(22).items_center().justify_center().rounded(4).flex_none().text_color(t.dim).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -291,6 +346,14 @@ export class AgentList {
   }
 
   rows(t, rail, cx) {
+    this.editAt = -1;
+    const rows = this.buildRows(t, rail, cx);
+    // A closed pane or a hidden row must not keep the keyboard.
+    if (this.edit && this.editAt < 0) this.endName(this.edit, cx);
+    return rows;
+  }
+
+  buildRows(t, rail, cx) {
     const all = terminals();
     if (this.persist) this.restorePins(all);
     const list = agents().map(agent => {
@@ -334,7 +397,8 @@ export class AgentList {
     const activeOnly = !rail && activeOnlyOn();
     // A row stays under the pointer while opening an unseen completion.
     const shown = focused()?.agent;
-    const keepIdle = a => a.pinned || a.focused || (a.status === 'idle' && this.holdActive && this.hovered === a.address)
+    const keepIdle = a => this.edit?.address === a.address || a.pinned || a.focused
+      || (a.status === 'idle' && this.holdActive && this.hovered === a.address)
       || (shown && helpers.get(a.address).some(k => k.terminal.address === shown));
     const visibleTop = activeOnly
       ? top.filter(({ agent: a, state }) => keepIdle(a) || (state && state !== "idle") || a.status !== "idle")
@@ -377,7 +441,17 @@ export class AgentList {
       else rawGroups.push({ id, spaceId: byPriority ? null : agent.space, label: byPriority ? sections[section] ?? "Current" : agent.space_name, members: [item], state: byPriority ? section : null });
     }
     const sorted = byPriority ? rawGroups.sort((a,b) => Number(a.state === 'idle') - Number(b.state === 'idle')) : orderSpaceGroups(rawGroups);
-    const groups = sessionSections(sorted, keepIdle, byPriority, activeOnly);
+    // Keep the editor in its original group across live status changes. Use
+    // fresh agent data and discard the snapshot when a row disappears.
+    const previous = this.edit && this.groups;
+    const current = previous && new Map(ordered.map(item => [item.agent.address,item]));
+    const stable = previous && previous.reduce((n,g) => n + g.members.length, 0) === current.size
+      && previous.every(g => g.members.every(({agent}) => {
+        const live = current.get(agent.address)?.agent;
+        return live && live.pane === agent.pane && live.space === agent.space;
+      }));
+    const groups = stable ? previous : sessionSections(sorted, keepIdle, byPriority, activeOnly);
+    this.groups = groups;
     // Focusing a hidden session from Picker must reveal it once. Keep later
     // manual folds until focus actually changes.
     const focusedAddress = list.find(a => a.focused)?.address;
@@ -446,12 +520,14 @@ export class AgentList {
             cursor++;
             if (!expanded) continue;
           }
-          for (const { agent: a, state: effective } of block.members) {
+          for (const item of block.members) {
+            const {agent:a, state:effective} = stable ? current.get(item.agent.address) : item;
             const kids = helpers.get(a.address);
             const forced = kids.some(k => k.status === 'blocked' || k.status === 'done' || k.terminal.address === shown);
             // Until the person chooses, the layout's option decides; a helper that needs you always shows.
             const folded = (choices[a.address] ?? layoutOptions().helpers === 'folded') && !forced;
             if (a.focused && this.activeAt < 0) this.activeAt = cursor;
+            if (this.edit?.address === a.address && this.edit.pane === a.pane) this.editAt = cursor;
             children.push(this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced,
               indentChild || block.kind === 'project', navIndex.get(a.address) ?? -1, block.kind === 'single', effective));
             cursor += 1;
