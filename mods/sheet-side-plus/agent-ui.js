@@ -4,70 +4,15 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, hc, shared, setShared, window } from "herdr";
-import { iconTile } from "./icons.js";
-import { contrastInk, markFill } from "./spaces.js";
-
-const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-const URGENCY = { blocked: 4, done: 3, working: 2, idle: 1 };
+import { projectMark, readable } from './marks.js';
 
 export const activeOnlyOn = () => shared("agents.activeOnly") === true;
 export const toggleActiveOnly = () => setShared("agents.activeOnly", !activeOnlyOn());
 
-export function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// Strips redundant space-name suffixes/prefixes in grouped view ("task | acme-web" -> "task",
-// "π - pulse-api" -> "Pi") and normalizes raw process names or CLI flag titles
-// ("agy --conversation=5b..." -> "Antigravity").
-const RAW_CLI_TITLE = /^(?:agy|antigravity|claude|codex|pi|droid|opencode|gemini|grok|hermes|kiro-cli|qodercli|goose|amp|crush|omp|pig)\s+--?[a-z0-9]/i;
-
-export function cleanAgentTitle(raw, spaceName, program) {
-  let text = (raw ?? "").trim();
-  const progName = program?.name?.trim() || "";
-  if (spaceName) {
-    const escaped = escapeRegex(spaceName.trim());
-    if (escaped) {
-      text = text
-        .replace(new RegExp(`\\s*[|\\-–—·:]\\s*${escaped}$`, "i"), "")
-        .replace(new RegExp(`^${escaped}\\s*[|\\-–—·:]\\s*`, "i"), "")
-        .trim();
-    }
-  }
-  if (!text) return progName || raw || "";
-  if (progName && RAW_CLI_TITLE.test(text)) return progName;
-  if (program?.key) {
-    const lower = text.toLowerCase();
-    const key = program.key.toLowerCase();
-    if (lower === key && progName) return progName;
-    if (progName && lower.startsWith(`${key} -`)) return progName;
-  }
-  if (text === "agy" && progName) return progName;
-  if ((text === "π" || text === "pi") && progName) return progName;
-  return text;
-}
-
 // Uniform 14x14 mark for every space group header so space names align vertically
 // regardless of whether a project has a custom icon or falls back to a letter badge.
 export function spaceGroupMark(spaceId, label, t) {
-  if (!spaceId) return null;
-  const iconPath = (shared("space.icons") ?? {})[spaceId];
-  if (iconPath) return iconTile(iconPath, 14, 4, t);
-  const color = (shared("space.colors") ?? {})[spaceId];
-  const fill = markFill(t, color);
-  const name = label || "?";
-  const glyph = EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-  return h_flex()
-    .size(14)
-    .flex_none()
-    .rounded(4)
-    .bg(fill)
-    .items_center()
-    .justify_center()
-    .text_size(8.5)
-    .font_bold()
-    .text_color(contrastInk(fill, t))
-    .child(glyph);
+  return spaceId ? projectMark(spaceId,label,t,14) : null;
 }
 
 // Calm status indicator with minimal hierarchy (zero harsh red or "!" symbols):
@@ -75,12 +20,12 @@ export function spaceGroupMark(spaceId, label, t) {
 export function statusBadge(t, status, compact = false) {
   if (status === "blocked" && !compact) {
     return h_flex().h(18).px(6).flex_none().items_center().justify_center().rounded(5)
-      .bg(t.accent + "1c").text_color(t.accent).text_size(10.5).font_medium()
+      .bg(t.accent + "1c").text_color(readable(t.accent,t.selected,t.foreground)).text_size(10.5).font_medium()
       .child("Waiting");
   }
   if (status === "done" && !compact) {
     return h_flex().h(18).px(6).flex_none().items_center().justify_center().rounded(5)
-      .bg(t.done + "1a").text_color(t.done).text_size(10.5).font_medium()
+      .bg(t.done + "1a").text_color(readable(t.done,t.selected,t.foreground)).text_size(10.5).font_medium()
       .child("Done");
   }
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
@@ -89,28 +34,6 @@ export function statusBadge(t, status, compact = false) {
   const dot = div().size(5.5).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.25).border_color(t.idle ?? t.dim).opacity(0.45));
   return status === "done" ? slot.child(div().size(6).rounded_full().bg(t.done)) : slot;
-}
-
-// Keep pinned groups first, float space groups with active agents (blocked > done > working)
-// above purely idle groups, AND sort members inside each space group by urgency so active
-// agents always appear first under their project.
-export function orderSpaceGroups(groups) {
-  const memberRank = ({ state, agent }) => Math.max(URGENCY[state] ?? 0, URGENCY[agent.status] ?? 0);
-  const prepared = groups.map((g, idx) => {
-    const members = g.id === "pinned"
-      ? g.members
-      : g.members
-          .map((m, mi) => ({ m, mi, r: memberRank(m) }))
-          .sort((a, b) => b.r - a.r || a.mi - b.mi)
-          .map(x => x.m);
-    const rank = g.id === "pinned"
-      ? 10
-      : members.reduce((top, m) => Math.max(top, memberRank(m)), 1);
-    return { g: { ...g, members, active: rank > 1 }, idx, rank };
-  });
-  return prepared
-    .sort((a, b) => (b.rank > 1 || a.rank > 1 ? b.rank - a.rank : 0) || a.idx - b.idx)
-    .map(x => x.g);
 }
 
 export function groupDivider(t) {
@@ -138,24 +61,17 @@ export function navShortcutHint(index) {
   return mac ? `⇧⌘${index + 1}` : `Ctrl+Shift+${index + 1}`;
 }
 
-export function agentsSummaryTitle(t, list) {
-  const blocked = list.filter(a => a.status === "blocked").length;
-  const done = list.filter(a => a.status === "done").length;
-  return h_flex().gap(6).items_center()
-    .child("Agents")
-    .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
-    .when(blocked > 0, el => el.child(div().text_color(t.accent).child(`· ${blocked} wait`)))
-    .when(done > 0 && blocked === 0, el => el.child(div().text_color(t.done).child(`· ${done} done`)));
-}
-
 export function activeFilterPill(t, list = []) {
   const on = activeOnlyOn();
   const blocked = list.filter(a => a.status === "blocked").length;
   const done = list.filter(a => a.status === "done").length;
   const working = list.filter(a => a.status === "working").length;
+  const kept = list.filter(a => a.status === "idle" && (a.focused || a.pinned)).length;
   const activeCount = blocked + done + working;
   const dotColor = blocked > 0 ? t.accent : done > 0 ? t.done : working > 0 ? t.working : null;
-  const label = activeCount > 0 ? `Active ${activeCount}` : "Active";
+  const label = `Active ${activeCount}`;
+  const breakdown = `${blocked} waiting · ${done} done · ${working} working`;
+  const filter = on ? 'Show all sessions' : 'Show only active agents';
   return h_flex()
     .id("sheet-agents-active-filter")
     .h(20)
@@ -168,9 +84,10 @@ export function activeFilterPill(t, list = []) {
     .text_size(10.5)
     .font_medium()
     .cursor_pointer()
-    .when(on, el => el.bg(t.accent + "22").border_color(t.accent + "66").text_color(t.accent))
+    .when(on, el => el.bg(t.accent + "22").border_color(t.accent + "66").text_color(readable(t.accent,t.selected,t.foreground)))
     .when(!on, el => el.border_color(t.border).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)))
-    .tooltip(on ? "Showing active agents only · click to show all" : "Filter to active agents (working / done / needs you)")
+    .accessibility_label(filter+' · '+breakdown)
+    .tooltip(breakdown+'\n'+filter+(kept ? ' · '+kept+' pinned/current kept visible' : ''))
     .on_click((_e, cx) => {
       toggleActiveOnly();
       cx.notify();
@@ -404,7 +321,6 @@ export function tailPreviewLine(t, text, status) {
     .min_w(0)
     .truncate()
     .text_size(11)
-    .text_color(status === "blocked" ? t.accent : t.muted)
-    .opacity(status === "blocked" ? 0.88 : 0.82)
+    .text_color(readable(status === 'blocked' ? t.accent : t.muted,t.hover,t.foreground))
     .child(text);
 }

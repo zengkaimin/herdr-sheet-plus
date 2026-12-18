@@ -1,5 +1,8 @@
 {
   "layout:sheet-plus": {
+    "cmd-alt-1": "sheet-tabs-plus.nextWaiting",
+    "cmd-alt-2": "sheet-tabs-plus.nextDone",
+    "cmd-alt-0": "sheet-tabs-plus.previousPane",
     "cmd-p": "mod.open:picker-plus",
     "cmd-shift-1": "agent.select:1",
     "cmd-shift-2": "agent.select:2",

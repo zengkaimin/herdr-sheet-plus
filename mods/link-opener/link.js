@@ -3,7 +3,8 @@
 // - Code/text files (with optional :line:col): jump directly in Zed (or Cursor / VS Code).
 
 import { exists, mkdir, readFile, writeFile, readdir, unlink } from "fs/promises";
-import { appHome, exec, home, run, window } from "herdr";
+import { findPreview, liveSlots, splitPreview } from './slots.js';
+import { appHome, exec, home, run, window, panes, shared, setShared } from "herdr";
 
 const CACHE_DIR = "link-preview";
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -33,7 +34,9 @@ async function pruneCache(cacheAbs) {
   try {
     const files = await readdir(cacheAbs);
     if (files.length <= 32) return;
+    const keep = new Set(Object.values(liveSlots(shared('sheet.previews'),panes())).map(s=>s.cached));
     for (const f of files.slice(0, files.length - 24)) {
+      if (keep.has(CACHE_DIR+'/'+f)) continue;
       try { await unlink(`${cacheAbs}/${f}`); } catch {}
     }
   } catch {}
@@ -103,12 +106,15 @@ export async function handleLink(click) {
   if (IMAGE_RE.test(path)) {
     const cached = await cachePreviewImage(path);
     if (!cached) return "pass";
-    run("pane.split", {
-      direction: "right",
-      ...(click.source?.pane ? { pane: click.source.pane } : {}),
-      mod: "link-opener",
-      props: { file: path, cached },
-    });
+    const tab = click.source?.tab, ps = panes();
+    if (!tab || !ps.some(p => p.tab === tab && p.pane === click.source?.pane)) return 'pass';
+    const slots = liveSlots(shared('sheet.previews'),ps);
+    const hit = findPreview(slots,ps,tab,path);
+    if (hit) {
+      const [key,slot] = hit;
+      setShared('sheet.previews',{...slots,[key]:{...slot,file:path,cached}});
+      run('pane.focus',{pane:slot.pane});
+    } else splitPreview(tab,click.source.pane,path,cached,ps,run);
     return "handled";
   }
   const opened = await openInEditor(path, click.link.line, click.link.column);

@@ -147,7 +147,7 @@
             {
               "id": "spaces",
               "type": "block",
-              "size": { "weight": 1 },
+              "size": { "weight": 11 },
               "min": 90,
               "content": {
                 "mod": "sheet-side-plus",
@@ -157,7 +157,7 @@
             {
               "id": "agents",
               "type": "block",
-              "size": { "weight": 1 },
+              "size": { "weight": 9 },
               "min": 90,
               "content": {
                 "mod": "sheet-side-plus",

@@ -1,7 +1,6 @@
 // Project icon discovery, content-hashed caching under ~/.config/herdr-app/space-icons/,
 // optional space-icons.json overrides, and theme-aware tile rendering.
 
-import { div, image } from "gpui-kit";
 import { exists, mkdir, readFile, writeFile, unlink } from "fs/promises";
 import { appHome, home, exec, settings, window } from "herdr";
 
@@ -160,13 +159,38 @@ function inspectSvg(bytes) {
   return { valid: true, adaptive };
 }
 
+// Normalize PNG alpha margins once per content hash. Other formats and hosts
+// without ffmpeg use their original tile. Never rewrite the source favicon.
+async function normalizePng(bytes, dest) {
+  if (!isPng(bytes) || bytes.length < 26) return false;
+  const dims = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const w=dims.getUint32(16), h=dims.getUint32(20);
+  if (!w || !h || Math.max(w,h)>2048 || (w===h && ![3,4,6].includes(bytes[25]))) return false;
+  const src = dest+'.source.png';
+  try {
+    await writeFile(src,bytes);
+    const args=['-nostdin','-hide_banner','-i',src,'-frames:v','1','-vf'];
+    const box = await exec('ffmpeg',[...args,'format=rgba,alphaextract,bbox=min_val=8','-f','null','-'],{timeout:2500});
+    const match = box.stderr.match(/crop=(\d+):(\d+):(\d+):(\d+)/);
+    if (!match) return false;
+    const [bw,bh,x,y] = match.slice(1).map(Number);
+    const side = Math.max(bw,bh);
+    if (w===h && side >= w*0.8) return false;
+    const edge = Math.ceil(side*1.12);
+    const filter = 'format=rgba,crop='+[bw,bh,x,y].join(':')+',pad='+edge+':'+edge+':(ow-iw)/2:(oh-ih)/2:color=black@0,scale=96:96';
+    const r = await exec('ffmpeg',[...args,filter,'-y',dest],{timeout:2500});
+    return r.code === 0;
+  } catch { return false; }
+  finally { try {await unlink(src);} catch {} }
+}
+
 async function cacheIconBytes(bytes, ext) {
   const baseDir = cleanDir(appHome());
   const cacheDir = `${baseDir}/${ICON_CACHE_DIR}`;
   await mkdir(cacheDir, { recursive: true });
-  const rel = `${ICON_CACHE_DIR}/${hashBytes(bytes)}.${ext}`;
+  const rel = `${ICON_CACHE_DIR}/${hashBytes(bytes)}${ext === "png" ? "-tile" : ""}.${ext}`;
   const abs = `${baseDir}/${rel}`;
-  if (!(await exists(abs))) await writeFile(abs, bytes);
+  if (!(await exists(abs)) && !(ext === "png" && await normalizePng(bytes,abs))) await writeFile(abs, bytes);
   return rel;
 }
 
@@ -321,19 +345,4 @@ export async function loadIconOverrides() {
     if (resolved !== null) out.byFolder[norm] = resolved;
   }
   return out;
-}
-
-export function iconTile(iconPath, size, radius, t) {
-  const ring = typeof t?.foreground === "string" && /^#[0-9a-f]{6}$/i.test(t.foreground)
-    ? `${t.foreground}1c`
-    : "#00000018";
-  return div()
-    .relative()
-    .size(size)
-    .flex_none()
-    .rounded(radius)
-    .overflow_hidden()
-    .bg(t.surface)
-    .child(image(iconPath).size(size).rounded(radius))
-    .child(div().absolute().top(0).left(0).size(size).rounded(radius).border_1().border_color(ring));
 }

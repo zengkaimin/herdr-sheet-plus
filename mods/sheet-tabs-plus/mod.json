@@ -5,6 +5,9 @@
     "version": "0.1.20"
   },
   "palette": [
+    { "title": "Next waiting agent", "command": "sheet-tabs-plus.nextWaiting", "group": "Agents", "words": "blocked needs approval" },
+    { "title": "Next finished agent", "command": "sheet-tabs-plus.nextDone", "group": "Agents", "words": "done review" },
+    { "title": "Return to previous pane", "command": "sheet-tabs-plus.previousPane", "group": "Navigation", "words": "back recent last context" },
     {
       "title": "Git Sweep: Toggle Repos Panel",
       "command": "sheet-tabs-plus.toggleRepos",

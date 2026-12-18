@@ -1,7 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
-import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place, toggleSpacePin } from "./spaces.js";
+import { markFill } from './marks.js';
+import { coreMachines, DEFAULT_COLOR, PALETTE, place, toggleSpacePin } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -157,7 +158,10 @@ export class SidebarMenu {
 
   chooseColor(token) {
     const id = this.options.space;
-    if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
+    const ids = shared('sheet.projectIds') ?? {};
+    const colors = {...shared('space.colors')};
+    for (const s of spaces()) if ((ids[s.id] ?? s.id) === (ids[id] ?? id)) colors[s.id] = token;
+    setShared('space.colors', colors);
     closeOverlay(props().overlay);
   }
 

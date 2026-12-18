@@ -1,13 +1,15 @@
 // Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. A dot summarizes active agents. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exists, readdir, unlink } from "fs/promises";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, appHome, home, pickFiles, notify } from "herdr";
-import { ICON_CACHE_DIR, ICON_STORAGE_KEY, cleanDir, fileExt, emptyOverrides, readOverridesRaw, writeOverridesRaw, loadIconOverrides, findIconInDir, cacheIconFromFile, iconTile } from "./icons.js";
+import { ICON_CACHE_DIR, ICON_STORAGE_KEY, cleanDir, fileExt, emptyOverrides, readOverridesRaw, writeOverridesRaw, loadIconOverrides, findIconInDir, cacheIconFromFile } from "./icons.js";
+import { EMOJI, markFill, projectMark, readable } from './marks.js';
+import { spaceHints } from './tasks.js';
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -69,10 +71,6 @@ export const DEFAULT_COLOR = PALETTE[0][0];
 // Use the active theme's own ANSI palette so letter marks automatically match
 // Flexoki, Graphite, Paper, or any custom user theme in both light and dark modes.
 const markMode = () => layoutOptions().space_marks ?? "icon";
-const lettersOn = () => markMode() === "letter";
-const projectIconsOn = () => markMode() === "icon";
-export const markFill = (t, color) => colorFill(t, color);
-
 export function pinnedIds() {
   const raw = shared("space.pins");
   return Array.isArray(raw) ? raw.filter(id => typeof id === "string") : [];
@@ -83,39 +81,6 @@ export function toggleSpacePin(id) {
   const next = list.includes(id) ? list.filter(x => x !== id) : [...list, id];
   setShared("space.pins", next);
 }
-const luminance = hex => {
-  if (typeof hex !== "string" || !/^#[0-9a-f]{6}/i.test(hex)) return 0;
-  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
-const contrastRatio = (a, b) => {
-  const la = luminance(a), lb = luminance(b);
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-};
-export const contrastInk = (fill, t) => {
-  const light = contrastRatio(fill, t.background) >= contrastRatio(fill, t.foreground) ? t.background : t.foreground;
-  if (contrastRatio(fill, light) >= 3.2) return light;
-  return luminance(fill) > 0.32 ? "#100f0f" : "#fffcf0";
-};
-const letterMark = (name, fill, size, text, t) => h_flex().size(size).flex_none().rounded(5).bg(fill)
-  .items_center().justify_center().text_size(text).font_bold()
-  .text_color(contrastInk(fill, t))
-  .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
-
-const colorFill = (t, color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)
-  ? color : t[color ?? DEFAULT_COLOR] ?? t[DEFAULT_COLOR];
-
-// Keep the whole leading emoji in the avatar (same rule in spaces and picker).
-// Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
-// selector, modifier or joiner can signal that we matched only part of a glyph.
-const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-
-// A space speaks up only when something in it needs you.
-function glyph(status) {
-  return status === "blocked" || status === "done" ? "●" : "·";
-}
-
 function tone(t, status) {
   if (status === "blocked") return t.accent;
   return t[status] ?? t.unknown;
@@ -557,7 +522,7 @@ export class SpaceList {
       );
       if (r.code !== 0 || common.code !== 0) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
+        if (!/not a git repository|不是\s*git\s*(仓库|倉庫|版本库|版本庫)/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
@@ -639,7 +604,7 @@ export class SpaceList {
       const g = this.git[key] ?? null;
       if (!this.shown.has(w.id) && (key in this.git || now - (this.born[w.id] ??= now) > 1500))
         this.shown.add(w.id);
-      return { w, i, g, icon: this.spaceIcon(w, locations[i].cwd, g), pinned: pins.has(w.id) };
+      return { w, i, g, icon: shared("space.icons")?.[w.id], pinned: pins.has(w.id) };
     });
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
@@ -707,6 +672,16 @@ export class SpaceList {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, sp, ms, colors) {
     const rows = this.ordered(sp, ms);
+    const hints = spaceHints(sp);
+    let pinnedCluster;
+    for (const r of rows) {
+      r.hint = hints.get(r.w.id);
+      // Attach the separator to the first unpinned row, not to list indexes.
+      if (!r.tree) {
+        r.divider = !r.pinned && pinnedCluster === (r.w.machine ?? null);
+        pinnedCluster = r.pinned ? r.w.machine ?? null : undefined;
+      }
+    }
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
       const fill = markFill(t, colors[r.w.id]);
@@ -795,7 +770,7 @@ export class SpaceList {
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.
-  gitTail(g, tree, name, t) {
+  gitTail(g, tree, name, t, hint) {
     const raw = g.branch ?? "detached";
     const fullName = name.toLowerCase();
     const emoji = EMOJI.exec(name)?.[0];
@@ -804,7 +779,7 @@ export class SpaceList {
       const text = a.toLowerCase();
       return text === fullName || text === label;
     };
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
+    const branch = hint === raw || same(raw) || raw === "master" || raw === "main" ? "" : raw;
     const repo = tree || same(g.name) ? "" : g.name;
     const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
     return h_flex()
@@ -820,17 +795,19 @@ export class SpaceList {
       .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree, icon, pinned }, t, fill, fromIndex, sp) {
+  row({ w, i, g, tree, icon, pinned, hint, divider }, t, fill, fromIndex, sp) {
+    const status = {blocked:'Waiting',done:'Done',working:'Working'}[w.status];
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
     const mode = markMode();
     const showProjectIcon = mode === "icon" && Boolean(icon);
-    const showLetter = mode === "letter" || (mode === "icon" && !icon);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
       .px(8)
       .h(tree ? 28 : 30)
+      .when(!!divider, el => el.mt(7).child(div().absolute().top(-4).left(8).right(8).h(1).bg(t.border)))
+      .tooltip([w.name,hint,w.machine,w.folder,status].filter(Boolean).join(' · '))
       .flex_none()
       .justify_center()
       .rounded(7)
@@ -872,12 +849,12 @@ export class SpaceList {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree && showProjectIcon, el => el.child(iconTile(icon, 18, 5, t)))
-          .when(!tree && showLetter, el => el.child(letterMark(w.name, fill, 18, 10.5, t)))
-          .when(!tree && !showProjectIcon && !showLetter, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
-            .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree && !showProjectIcon ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(!tree, el => el.child(projectMark(w.id,w.name,t,18,fill)))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : readable(t.muted,t.chrome,t.foreground)).child(emoji && !tree && !showProjectIcon ? w.name.slice(emoji.length).trimStart() : w.name))
+          .when(!!hint, el => el.child(div().min_w(18).max_w(70).truncate().text_size(11).font_medium()
+            .text_color(readable(t.muted,on ? t.selected : t.chrome,t.foreground)).child(hint)))
+          .child(g ? this.gitTail(g, tree, w.name, t, hint) : div().flex_1())
+          .when(!!status, el => el.child(div().size(6).flex_none().rounded_full().bg(tone(t,w.status))))
           .when(Boolean(pinned) && !tree, el => el.child(
             div().id(`unpin-${w.id}`).p(2).rounded(4).flex_none().text_color(t.dim).opacity(0.7)
               .hover(s => s.opacity(1).bg(t.hover).text_color(t.foreground)).cursor_pointer()
@@ -889,9 +866,7 @@ export class SpaceList {
       );
   }
 
-  compact({ w, icon }, t, fill) {
-    const emoji = EMOJI.exec(w.name)?.[0];
-    const mode = markMode();
+  compact({ w, hint }, t, fill) {
     return railCell(h_flex()
       .id(`space-${w.id}`)
       .relative()
@@ -904,22 +879,21 @@ export class SpaceList {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", () => this.menu(w))
-      .tooltip(w.name)
-      .child(mode === "icon" && icon ? iconTile(icon, 18, 5, t)
-        : (mode === "letter" || mode === "icon") ? letterMark(w.name, fill, 18, 10.5, t)
-        : emoji ? div().text_size(14).child(emoji)
-        : div().size(12).rounded(4).bg(fill).opacity(w.active ? 1 : 0.75))
-      .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .tooltip([w.name,hint,w.status].filter(Boolean).join(' · '))
+      .child(projectMark(w.id,w.name,t,18,fill))
+      .when(!!w.status && w.status !== 'idle', el => el.child(div().absolute().right(2).size(5).rounded_full().bg(tone(t,w.status)))));
   }
 
   syncSharedIcons(sp) {
     const { locations } = spaceLocations(sp, panes());
     const next = {};
+    const ids = shared("sheet.projectIds") ?? {};
     for (let i = 0; i < sp.length; i++) {
       const w = sp[i];
       const g = this.git[locations[i].key] ?? null;
       const ic = this.spaceIcon(w, locations[i].cwd, g);
-      if (ic) next[w.id] = ic;
+      const value = w.id in (this.overrides.bySpace ?? {}) ? ic : next[ids[w.id]] ?? ic;
+      if (value) next[w.id] = value;
     }
     const prev = shared("space.icons");
     if (JSON.stringify(prev ?? {}) !== JSON.stringify(next)) setShared("space.icons", next);
@@ -953,6 +927,19 @@ export class SpaceList {
       counts.set(color, counts.get(color) + 1);
       changed = true;
     }
+    // Reuse the first workspace's color for the same checkout, never across worktrees.
+    const roots = {}, primary = new Map();
+    const { locations } = spaceLocations(sp, panes());
+    for (const [i,w] of sp.entries()) {
+      const top = this.git[locations[i].key]?.top;
+      if (!top) continue;
+      const key = JSON.stringify([w.machine ?? null, top]);
+      const id = primary.get(key) ?? w.id;
+      primary.set(key,id);
+      roots[w.id] = id;
+      if (colors[id] && colors[w.id] !== colors[id]) { colors[w.id] = colors[id]; changed = true; }
+    }
+    if (!checking() && JSON.stringify(roots) !== JSON.stringify(shared('sheet.projectIds') ?? {})) setShared('sheet.projectIds',roots);
     if (changed) setShared("space.colors", colors);
     if (!checking()) this.syncSharedIcons(sp);
     return this.grouped(t, collapsed, sp, ms, colors);

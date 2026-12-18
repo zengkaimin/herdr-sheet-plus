@@ -1,8 +1,9 @@
-import { View, div, image } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, nextCommand, openOverlay, props, run, setBadge, setWindowTitle, spaces, theme, updates, window } from "herdr";
+import { readable } from './marks.js';
 import { AgentList, groupedBySpace } from "./agents.js";
-import { agentsSummaryTitle, activeFilterPill } from "./agent-ui.js";
+import { activeFilterPill } from "./agent-ui.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
@@ -30,8 +31,7 @@ export default class SheetSide extends View {
       this.agentScroll = ScrollHandle.new();
       this.lastBadge = undefined;
       this.revealedAgent = undefined;
-      this.revealedAgentAt = -1;
-      this.lastUrgentKey = "";
+
     }
   }
 
@@ -42,13 +42,13 @@ export default class SheetSide extends View {
   }
 
   search(t, mac, width) {
-    const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
+    const hint = formatShortcut(keys().find(k => k.action === "mod.open" && k.args?.name === "picker-plus")?.keys, mac) || (mac ? "⌘P" : "Ctrl+P");
     return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
-      .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
-      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
+      .bg(t.hover).text_color(readable(t.muted,t.hover,t.foreground)).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", {name:"picker-plus"})).tooltip("Find a task · Commands ⇧⌘P")
+      .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(width < 210 ? "Search" : "Find project or task"))
+      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().px(4).rounded(4).bg(t.chrome).text_size(11).child(hint)));
   }
 
   top(t, narrow, mac, width) {
@@ -63,20 +63,14 @@ export default class SheetSide extends View {
     }
 
     // The window buttons take this row's left side, so the search field sits under them.
-    // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
-    if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
-  }
-
-  // "Agents 12": the window has no status row to count them. Grouped by space, no
-  // "Needs you" group says how many need you, so the heading does.
-  agentsTitle(t) {
-    return agentsSummaryTitle(t, agents());
+    // Center the controls with the 30px tab strip.
+    if (hasLights) return h_flex().size_full().pt(16).pr(8).items_center().justify_end().child(toggle);
+    return h_flex().size_full().pt(16).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
   }
 
   heading(t, title) {
     return h_flex().h(30).flex_none().px(8).items_center().justify_between()
-      .text_size(11.5).font_medium().text_color(t.dim).child(title);
+      .text_size(12).font_semibold().text_color(t.foreground).child(title);
   }
 
   footer(t, narrow) {
@@ -135,7 +129,7 @@ export default class SheetSide extends View {
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : h_flex().gap(6).items_center()
           .child("Spaces")
-          .when(allSpaces.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(allSpaces.length)))))
+          .when(allSpaces.length > 0, el => el.child(div().text_color(readable(t.muted,t.chrome,t.foreground)).child(String(allSpaces.length)))))
         .mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
         .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
@@ -151,8 +145,9 @@ export default class SheetSide extends View {
   }
 
   agentList(t, narrow, cx) {
+    const list = agents();
+    const urgent = list.filter(a => a.status === 'blocked' || a.status === 'done').length;
     if (!checking()) {
-      const urgent = agents().filter(a => a.status === "blocked" || a.status === "done").length;
       const badge = urgent > 0 ? String(urgent) : null;
       if (badge !== this.lastBadge) {
         this.lastBadge = badge;
@@ -160,38 +155,24 @@ export default class SheetSide extends View {
       }
     }
     const grouped = groupedBySpace();
-    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
+    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "mods/sheet-side-plus/sort.svg",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     const rows = this.agents.rows(t, narrow, cx);
-    const focusedAgent = agents().find(a => a.focused)?.address ?? null;
-    const urgentKey = this.agents.urgentKey ?? "";
-    if (!narrow) {
-      if (urgentKey && urgentKey !== this.lastUrgentKey) {
-        this.lastUrgentKey = urgentKey;
-        this.agentScroll.scroll_to_item(0);
-      } else {
-        if (!urgentKey) this.lastUrgentKey = "";
-        if ((focusedAgent !== this.revealedAgent || this.agents.activeAt !== this.revealedAgentAt) && this.agents.activeAt >= 0) {
-          this.revealedAgent = focusedAgent;
-          this.revealedAgentAt = this.agents.activeAt;
-          this.agentScroll.scroll_to_item(Math.max(0, this.agents.activeAt - 1));
-        }
-      }
+    const focusedAgent = list.find(a => a.focused)?.address ?? null;
+    // Background status changes must not move a manually scrolled list.
+    if (!narrow && focusedAgent !== this.revealedAgent && this.agents.activeAt >= 0 && !this.agents.hovered) {
+      this.agentScroll.scroll_to_item(Math.max(0, this.agents.activeAt - 1));
     }
+    this.revealedAgent = focusedAgent;
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6)
-        .child(h_flex().gap(4).items_center().child(activeFilterPill(t, agents())).child(sort))))
-      .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+      .when(!narrow, el => el.child(this.heading(t, 'Agents').mx(8).mt(5)
+        .child(h_flex().items_center().gap(4).child(activeFilterPill(t,list)).child(sort))))
+      .when(!narrow && list.length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).when(!narrow, el => el.pl(8).pr(12)).pb(6)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.agentScroll)
-        .on_size_change((_size, cx) => {
-          if (this.agents.activeAt < 0) return;
-          this.agentScroll.scroll_to_item(Math.max(0, this.agents.activeAt - 1));
-          cx.notify();
-        })
         .children(rows))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")

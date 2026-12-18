@@ -4,68 +4,24 @@
 // a tab, Esc to leave. Last rows: new work (a tab here, a space on this
 // computer or on each connected machine).
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared, checking } from "herdr";
+import { taskLabel, matches, spaceHints } from './tasks.js';
+import { agents, spaces, panes, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, checking } from "herdr";
 
-function luminance(hex) {
-  if (typeof hex !== "string" || !/^#[0-9a-f]{6}/i.test(hex)) return 0;
-  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-function contrastRatio(a, b) {
-  const la = luminance(a), lb = luminance(b);
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
-function contrastInk(fill, t) {
-  const best = contrastRatio(fill, t.background) >= contrastRatio(fill, t.foreground) ? t.background : t.foreground;
-  if (contrastRatio(fill, best) >= 3.2) return best;
-  return luminance(fill) > 0.32 ? "#100f0f" : "#fffcf0";
-}
-
-// Space colors, kept by space id in shared "space.colors": a theme
-// color name ("ansi6") or a picked #rrggbb. A space seen without one gets
-// the theme color fewest spaces use, once; every mod does the same in the
-// same order, so they agree, and adding or renaming spaces moves nothing.
-const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-function spaceColors() {
-  const ids = new Set(spaces().map((p) => p.id));
-  const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-  let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-  for (const p of spaces()) {
-    if (kept[p.id] || p.name === "~") continue;
-    const uses = (c) => Object.values(kept).filter((v) => v === c).length;
-    kept[p.id] = PROJECT_COLORS.reduce((best, c) => (uses(c) < uses(best) ? c : best));
-    changed = true;
-  }
-  if (changed) setShared("space.colors", kept);
-  return kept;
-}
-function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
-  const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
-  return c.startsWith("#") ? c : (t[c] ?? t.ansi6);
-}
-
-// Keep the whole leading emoji in the avatar (same rule in spaces and picker).
-// Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
-// selector, modifier or joiner can signal that we matched only part of a glyph.
-const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
+import { projectMark } from './marks.js';
 
 export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
     this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
     this.input.on("change", (_e, cx) => {
-      this.filter = this.input.value();
-      this.at = this.filter ? Math.max(0, this.rows().filter(r => r.kind !== "head").findIndex(r => r.kind === "ctx")) : 0;
+      this.filter = this.input.value().trim();
+      const rows = this.rows().filter(r => r.kind !== 'head');
+      this.select(rows,0);
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.go(this.rows().filter(r => r.kind !== "head")[this.at], cx));
+    this.input.on('submit', (_e, cx) => this.go(this.selection(this.rows().filter(r => r.kind !== 'head')),cx));
     this.at = null;
     this.scroll = 0;
     this.showEarlier = false;
@@ -73,7 +29,6 @@ export default class Picker extends View {
     this.handle = cx.focus_handle();
     if (checking()) return;
     this.input.focus();
-    cx.timer.after(600, () => this.input.focus());
     cx.spawn(async (cx) => {
       try {
         const r = await hc(["machine", "ls", "--json"]);
@@ -83,12 +38,33 @@ export default class Picker extends View {
     });
   }
 
+  // Streaming status changes can reorder results between a keystroke and Enter.
+  // A missing selection must never turn into a different pane or a new tab.
+  rowKey(row) {
+    if (!row) return null;
+    if (row.kind === 'ctx') return 'ctx:'+(row.pane ?? row.ctx.id);
+    return row.kind+':'+(row.machine ?? '');
+  }
+
+  select(rows,index) {
+    this.at = index;
+    this.selectedKey = this.rowKey(rows[index]);
+    return rows[index];
+  }
+
+  selection(rows) {
+    if (!this.selectedKey) return this.select(rows,Math.max(0,rows.findIndex(r => r.here)));
+    const index = rows.findIndex(r => this.rowKey(r) === this.selectedKey);
+    if (index < 0) return undefined;
+    return this.select(rows,index);
+  }
+
   close() {
     closeOverlay(props().overlay);
   }
 
   rows() {
-    const f = this.filter.toLowerCase();
+    const f = this.filter.trim().toLowerCase();
     const all = agents();
     const live = terminals().filter((x) => x.state === "live");
     const teamOf = (addrs) => {
@@ -97,21 +73,35 @@ export default class Picker extends View {
       addrs.forEach(walk);
       return n;
     };
-    const groups = spaces().map((w) => {
-      const ctxs = w.tabs
-        .map((ctx) => {
-          const mine = all.filter((a) => a.tab === ctx.id);
-          return { w, ctx, mine, team: teamOf(mine.map((a) => a.address)) };
-        })
-        .filter((c) => !f || [w.name, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
-      return { w, ctxs };
-    });
-    const busy = groups.filter((p) => p.w.status && p.ctxs.length);
-    const quiet = groups.filter((p) => !p.w.status && p.ctxs.length);
-    busy.sort((a, b) => (b.w.status === "blocked") - (a.w.status === "blocked"));
+    const ps = panes();
+    const recent = shared('sheet.recentPanes') ?? [];
+    const recency = id => recent.includes(id) ? recent.indexOf(id) : Infinity;
+    const byPane = new Map(all.map(a => [a.pane,a]));
+    const byAddress = new Map(live.map(k => [k.address,k]));
+    const workspaces = spaces(), hints = spaceHints(workspaces);
+    const groups = workspaces.map(w => {
+      const hint = hints.get(w.id);
+      const ctxs = w.tabs.flatMap(ctx => {
+        const targets = ps.filter(p => p.tab === ctx.id);
+        return (targets.length ? targets : [null]).map(p => {
+          const a = byPane.get(p?.pane);
+          const name = taskLabel(w, ctx, p, a, byAddress.get(p?.terminal));
+          const branch = p?.branch || w.branch;
+          if (!matches(f, [w.name, hint, ctx.name, name, p?.name, a?.pane_name, a?.title, p?.title, branch, p?.program?.name, a?.program?.name, w.machine])) return null;
+          return { w, ctx, pane:p?.pane, name, branch, status:a?.status ?? p?.status, here:p?.focused,
+            program:p?.program?.name, team:a ? teamOf([a.address]) : 0, rank:recency(p?.pane) };
+        }).filter(Boolean);
+      });
+      if (f) ctxs.sort((a,b) => a.rank-b.rank);
+      return { w, ctxs, rank:Math.min(...ctxs.map(c => c.rank)) };
+    }).filter(g => g.ctxs.length);
+    const busy = groups.filter(g => f || (g.w.status && g.w.status !== 'idle') || g.w.active);
+    const quiet = groups.filter(g => !busy.includes(g));
+    busy.sort((a,b) => f ? Number(b.w.active)-Number(a.w.active) || a.rank-b.rank :
+      Number(b.w.status === 'blocked')-Number(a.w.status === 'blocked') || a.rank-b.rank);
     const out = [];
     const add = (p) => {
-      out.push({ kind: "head", w: p.w });
+      out.push({ kind: "head", w: p.w, hint:hints.get(p.w.id) });
       for (const c of p.ctxs) out.push({ kind: "ctx", ...c });
     };
     busy.forEach(add);
@@ -119,6 +109,7 @@ export default class Picker extends View {
       out.push({ kind: "earlier", count: quiet.length });
       if (this.showEarlier || f) quiet.forEach(add);
     }
+    if (f) return out;
     out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
     for (const m of this.machines) out.push({ kind: "space", machine: m });
@@ -128,14 +119,15 @@ export default class Picker extends View {
   go(r, cx) {
     if (!r) return;
     if (r.kind === "earlier") {
-      this.at = this.rows().filter(r => r.kind !== "head").findIndex(r => r.kind === "earlier");
+      this.selectedKey = this.rowKey(r);
       this.showEarlier = !this.showEarlier;
       this.input.focus();
       cx.notify();
       return;
     }
     this.close();
-    if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
+    if (r.kind === "ctx" && r.pane) run("pane.focus", { pane:r.pane });
+    else if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
     else if (r.kind === "new") run("tab.new");
     else if (r.kind === "space") run("space.new", { machine: r.machine ?? "" });
   }
@@ -150,10 +142,8 @@ export default class Picker extends View {
     const t = theme();
     const rows = this.rows();
     const pickable = rows.filter((r) => r.kind !== "head");
-    // Opens on where you are.
-    if (this.at === null) this.at = Math.max(0, pickable.findIndex((r) => r.kind === "ctx" && r.w.active && r.ctx.active));
-    this.at = Math.min(this.at, pickable.length - 1);
-    const sel = pickable[this.at];
+    const sel = this.selection(pickable);
+    this.at = Math.max(0,Math.min(this.at,pickable.length-1));
     // One continuous strip: each row (and the group title before it) at a fixed
     // y. Scrolling moves the strip only as far as it takes to keep the selected
     // row in view, so the arrows can't run the selection off the list.
@@ -179,32 +169,7 @@ export default class Picker extends View {
 
     const row = (r) => {
       if (r.kind === "head") {
-        const iconPath = (shared("space.icons") ?? {})[r.w.id];
-        const ring = typeof t.foreground === "string" && /^#[0-9a-f]{6}$/i.test(t.foreground)
-          ? `${t.foreground}1c`
-          : "#00000018";
-        const fill = spaceColor(t, r.w);
-        const badge = iconPath
-          ? div()
-              .relative()
-              .size(18)
-              .flex_none()
-              .rounded(5)
-              .overflow_hidden()
-              .bg(t.surface)
-              .child(image(iconPath).size(18).rounded(5))
-              .child(div().absolute().top(0).left(0).size(18).rounded(5).border_1().border_color(ring))
-          : h_flex()
-              .size(18)
-              .flex_none()
-              .rounded(5)
-              .bg(fill)
-              .items_center()
-              .justify_center()
-              .text_size(10.5)
-              .font_bold()
-              .text_color(contrastInk(fill, t))
-              .child(spaceAvatar(r.w.name));
+        const badge = projectMark(r.w.id,r.w.name,t);
         return h_flex()
           .px(10)
           .pt(10)
@@ -213,9 +178,10 @@ export default class Picker extends View {
           .items_center()
           .text_size(11)
           .font_semibold()
-          .text_color(t.dim)
+          .text_color(t.muted)
           .child(badge)
-          .child(r.w.name);
+          .child(div().min_w(0).truncate().child(r.w.name))
+          .when(!!r.hint, el => el.child(div().max_w(160).truncate().text_size(11.5).text_color(t.muted).child(r.hint)));
       }
       if (r.kind === "earlier") {
         return h_flex()
@@ -253,25 +219,26 @@ export default class Picker extends View {
           .child(div().w(12).child("+"))
           .child(label);
       }
-      const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
-      const here = r.w.active && r.ctx.active;
+      const who = [r.name === r.program || r.name.startsWith(r.program+' · ') ? null : r.program,
+        ['main','master'].includes(r.branch) || r.name.startsWith(r.branch+' · ') ? null : r.branch].filter(Boolean).join(' · ');
+      const here = r.here;
       return h_flex()
-        .id(`pk-${r.ctx.id}`)
+        .id(`pk-${r.pane ?? r.ctx.id}`)
         .mx(4)
         .px(10)
-.h(32)
+        .h(32)
         .rounded(7)
-        .gap(10)
+        .gap(9)
         .items_center()
         .cursor_pointer()
         .when(on, (el) => el.bg(t.hover))
         .hover((s) => s.bg(t.hover))
         .on_click(() => this.go(r))
-        .child(this.glyph(t, r.ctx.status))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
-        .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.accent).child("waiting")))
-        .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
-        .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));
+        .child(this.glyph(t, r.status))
+        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.name))
+        .when(r.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.accent).child("waiting")))
+        .when(r.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
+        .child(div().max_w(130).truncate().text_size(11).text_color(t.muted).child([who,r.team ? '+'+r.team : ''].filter(Boolean).join('  ')));
     };
 
     return v_flex()
@@ -286,8 +253,9 @@ export default class Picker extends View {
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") return this.close();
-        if (k === "down") this.at = (this.at + 1) % pickable.length;
-        else if (k === "up") this.at = (this.at + pickable.length - 1) % pickable.length;
+        if (!pickable.length) return;
+        if (k === 'down') this.select(pickable,sel ? (this.at+1)%pickable.length : this.at);
+        else if (k === 'up') this.select(pickable,(this.at+pickable.length-1)%pickable.length);
         else if (k === "d" && e.modifiers.control) {
           if (sel?.kind === "ctx") {
             this.close();
@@ -297,7 +265,7 @@ export default class Picker extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Go to…")).child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(!sel && pickable.length ? "Selection changed · ↑ ↓ to choose" : "Go to…")).child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
@@ -310,7 +278,8 @@ export default class Picker extends View {
             this.listHeight = size.height / settings().zoom;
             cx.notify();
           })
-          .h(Math.min(320, total))
+          .h(Math.min(320, total || 40))
+          .when(!rows.length, el => el.child(div().p(10).text_color(t.muted).child('No matching tasks · Esc to cancel')))
           .min_h(0)
           .mb(6)
           .when(fixed, (el) =>
@@ -319,6 +288,7 @@ export default class Picker extends View {
               // The selection follows the wheel, so the next frame doesn't scroll back to it.
               while (this.at < pickable.length - 1 && tops[rows.indexOf(pickable[this.at])] < this.scroll) this.at++;
               while (this.at > 0 && tops[rows.indexOf(pickable[this.at])] + (H[pickable[this.at].kind] ?? 32) > this.scroll + height) this.at--;
+              this.select(pickable,this.at);
               cx.notify();
             }))
           .children(rows.map((r, i) => (visible(i) ? place(row(r), i) : null)).filter(Boolean)),
