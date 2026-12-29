@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, settings, spaces, terminals } from "herdr";
-import { taskLabel } from './tasks.js';
+import { panes, props, run, theme, home, settings, spaces, terminals, machines } from "herdr";
+import { taskLabel, compactLabel } from './tasks.js';
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -68,6 +68,12 @@ export default class Pane extends View {
     const st = p.status;
     const small = this.width < 530;
     const tiny = this.width < 365;
+    const machine = space?.machine;
+    const online = !machine || machines().some(m => m.name === machine && m.layout === 'ready');
+    const location = [machine,p.cwd,p.branch].filter(Boolean).join(' · ');
+    const directory = machine ? p.cwd?.split('/').filter(Boolean).pop() : folder(p.cwd);
+    const context = [machine && compactLabel(machine,small ? 10 : 20),small && machine ? null : directory,
+      p.branch && !name.startsWith(p.branch+' · ') && compactLabel(p.branch,22)].filter(Boolean).join(' · ');
     return h_flex()
       .id(`pane-head-${pane}`)
       .on_size_change((size,cx) => {this.width = size.width/settings().zoom;cx.notify();})
@@ -80,14 +86,14 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
-      .child(div().flex_initial().min_w(0).truncate().tooltip(name).max_w(small ? 100 : 230).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
+      .child(div().flex_initial().min_w(0).truncate().tooltip([name,location].filter(Boolean).join('\n')).max_w(small ? 100 : 230).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
         .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/pane/unzoom.svg").size(12))
         .when(!small,el=>el.child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`))))
-      .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      .child(div().flex_1().min_w(0).truncate().tooltip(location).text_color(machine ? t.muted : t.dim).child(context))
       .when(Boolean(p.terminal && p.scroll && p.scroll.from_bottom > 0), el => el.child(
         h_flex().id(`ph-bottom-${pane}`).flex_none().h(20).px(6).gap(4).items_center().rounded(6)
           .bg(t.hover).text_size(11).font_medium().text_color(t.foreground).cursor_pointer()
@@ -99,13 +105,13 @@ export default class Pane extends View {
           .child(svg("mods/sheet-pane-plus/arrow-down.svg").size(11))
           .when(!small,el=>el.child("Bottom")),
       ))
-      .when(st === 'blocked' && !p.focused, el => el.child(div().size(6).flex_none().rounded_full().bg(t.accent).tooltip('Waiting for input')))
-      .child(h_flex().w(tiny ? 44 : 92).gap(4).flex_none().items_center()
+      .when(online && st === 'blocked' && !p.focused, el => el.child(div().size(6).flex_none().rounded_full().bg(t.accent).tooltip('Waiting for input')))
+      .when(online, el => el.child(h_flex().w(tiny ? 44 : 92).gap(4).flex_none().items_center()
         .when(this.hovered && !tiny, el => el
           .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
           .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane })))
         .when(this.hovered,el=>el
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }))));
+        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })))));
   }
 }

@@ -1,8 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { closeOverlay, exec, keys, knownAgents, machines, notify, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { markFill } from './marks.js';
 import { coreMachines, DEFAULT_COLOR, PALETTE, place, toggleSpacePin } from "./spaces.js";
+import { machineState, machineTarget, stateName } from './machines.js';
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -63,6 +64,10 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === 'agent') {
+      this.scroll = ScrollHandle.new();
+      return;
+    }
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -88,23 +93,108 @@ export class SidebarMenu {
     });
   }
 
+  agentItems() {
+    const {space:id,pane,address,machine} = this.options;
+    const close = () => closeOverlay(props().overlay);
+    const back = () => { this.launcher = null; this.at = 0; this.selectedKey = null; };
+    // Menus can outlive a terminal, a transport or even the tab containing it.
+    const use = action => cx => {
+      const space = spaces().find(s => s.id === id && (s.machine ?? null) === machine);
+      const target = panes().find(p => p.pane === pane && p.terminal === address && space?.tabs.some(t => t.id === p.tab));
+      if (!target || machineState(machine,machines()) !== 'ready') {
+        close();
+        notify({title:'Task no longer available',body:'Check the machine and reopen the task menu.'});
+        return;
+      }
+      action(target.cwd || space.folder,cx);
+    };
+    if (this.launcher) {
+      const {choices,message} = this.launcher;
+      return [
+        {label:'Back',icon:'chevron-left',action:back},
+        ...(choices.length ? choices.map(a => ({
+          key:'agent:'+a.key+':'+a.name,label:a.name,icon:'terminal',action:use(folder => {
+            if (!folder || this.launcher.folder !== folder) { close(); notify({title:'Folder changed · reopen the task menu'}); return; }
+            close();
+            run('tab.new',{space:id,folder,argv:a.run});
+          }),
+        })) : [{label:message,icon:'terminal',action:back}]),
+      ];
+    }
+    const copy = remote => use((cwd,cx) => {
+      if (cwd) cx.write_to_clipboard(remote ? machine+':'+cwd : cwd);
+      close();
+      notify({title:cwd ? 'Copied project path' : 'No project folder'});
+    });
+    return [
+      {label:'Show changes', icon:'git-compare', action:use(() => {
+        close();
+        setShared('sheet.changesIntent',{space:id,at:Date.now()});
+        run('pane.focus',{pane});
+        run('layout.select',{stack:'panel-body',child:'changes'});
+        run('layout.show',{id:'panel'});
+      })},
+      {label:'Running services', icon:'server', action:use(folder => {
+        close();
+        setShared('sheet.servicesIntent',{space:id,pane,address,folder,machine,at:Date.now()});
+        run('layout.select',{stack:'panel-body',child:'git-sweep'});
+        run('layout.show',{id:'panel'});
+      })},
+      {label:'New agent here…',icon:'plus',action:use((folder,cx) => {
+        if (!folder) { notify({title:'No project folder'}); return; }
+        this.at = 0;
+        this.selectedKey = null;
+        const menu = this.launcher = {folder,choices:[],message:'Checking installed agents…'};
+        cx.spawn(async cx => {
+          try {
+            menu.choices = (await knownAgents({on:machine})).filter(a => a.installed);
+            menu.message = 'No installed agents';
+          } catch { menu.message = 'Cannot load agents'; }
+          cx.notify();
+        });
+      })},
+      {label:'Copy folder path',icon:'folder',action:copy(false)},
+      ...(machine ? [{label:'Copy machine:path',icon:'monitor',action:copy(true)}] : []),
+      {label:'Previous pane',icon:'chevron-left',action:() => { close(); run('sheet-tabs-plus.previousPane'); }},
+      {label:'Pane actions…',icon:'terminal',separated:true,action:use(() => {
+        close();
+        openOverlay({mod:'menu',kind:'popup',width:210,props:{tab:'pane',target:{pane,terminal:address}}});
+      })},
+    ];
+  }
+
   machines() {
     const close = () => closeOverlay(props().overlay);
-    const active = spaces().find(s => s.active)?.machine ?? null;
-    const next = machinesFromSpaces();
-    const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
-    for (const remote of [...names].sort()) {
-      if (!next.has(remote)) next.set(remote, null);
-    }
+    const all = spaces(), slots = machines(), ps = panes(), history = shared('sheet.recentPanes'), last = shared('sheet.lastPanes');
+    const active = all.find(s => s.active)?.machine ?? null;
+    const names = new Set([...slots,...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
+    for (const s of all) if (s.machine) names.add(s.machine);
     return [
-      ...[...next].map(([name, space]) => ({
-        label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
-        action: () => {
-          close();
-          if (space) run("space.select", { id: space.id });
-          else run("space.new", { machine: name ?? "" });
-        },
-      })),
+      ...[null,...[...names].sort()].map(name => {
+        const info = this.coreMachines?.find(m => m.name === name);
+        const state = machineState(name,slots,info);
+        const target = machineTarget(name,all,ps,history,last);
+        return {
+          key:JSON.stringify(['machine',name,target.space?.id]),label:name ?? "This computer", icon:name ? "server" : "monitor", checked:name === active,
+          hint:state !== 'ready' ? stateName[state] : target.space?.name || 'New space',
+          tip:state !== 'ready' ? stateName[state] + ' · Manage machines' : [name,target.space?.name,target.space?.branch].filter(Boolean).join(' · '),
+          action:() => {
+            close();
+            if (state !== 'ready' || machineState(name,machines(),info) !== 'ready')
+              return run('app.settings',{section:'machines'});
+            const {space,pane} = machineTarget(name,spaces(),panes(),shared('sheet.recentPanes'),shared('sheet.lastPanes'));
+            if (space?.id !== target.space?.id || pane !== target.pane) return;
+            if (!space) {
+              if (!target.space) run('space.new',{machine:name ?? ''});
+              return;
+            }
+            if (space.active) return;
+            setShared('sheet.resumeSpace',{space:space.id,at:Date.now()});
+            if (pane) run('pane.focus',{pane});
+            else run('space.select',{id:space.id});
+          },
+        };
+      }),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
@@ -166,17 +256,23 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const task = this.options.menu === 'agent';
+    const menu = task ? this.agentItems() : this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const rowKey = item => item.key || item.label;
+    if (this.selectedKey) this.at = menu.findIndex(item => rowKey(item) === this.selectedKey);
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
-          if (this.colors) { this.colors = false; this.colorAt = -1; }
+          if (this.launcher) { this.launcher = null; this.at = 0; this.selectedKey = null; }
+          else if (this.colors) { this.colors = false; this.colorAt = -1; }
           else closeOverlay(props().overlay);
         } else if (e.key === "up" || e.key === "down") {
           this.colorAt = -1;
-          this.at = (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
+          const step = e.key === 'down' ? 1 : -1;
+          this.at = this.at < 0 ? (step > 0 ? 0 : menu.length-1) : (this.at + step + menu.length) % menu.length;
+          this.selectedKey = rowKey(menu[this.at]);
           this.scroll?.scroll_to_item(this.at);
         } else if (this.colors && (e.key === "left" || e.key === "right")) {
           const count = PALETTE.length;
@@ -184,23 +280,27 @@ export class SidebarMenu {
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
-          else menu[this.at]?.action();
+          else menu[this.at]?.action(cx);
         } else return;
         cx.stop_propagation();
         cx.notify();
       })
+      .when(task, el => el.child(div().px(8).py(5).truncate().text_size(11).font_medium().text_color(t.muted)
+        .child([this.options.machine,spaces().find(s => s.id === this.options.space)?.name].filter(Boolean).join(' · ') || 'Task')))
       .children(menu.flatMap((item, i) => {
-        const color = item.label === "Color";
+        const color = this.options.menu === 'space' && item.label === "Color";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .when(Boolean(item.tip), el => el.tooltip(item.tip))
           .on_click((_e, cx) => {
             this.at = i;
-            item.action();
+            this.selectedKey = rowKey(item);
+            item.action(cx);
             cx.notify();
           })
           .child(icon(item.icon, 14).text_color(t.muted))
           .child(div().flex_1().truncate().child(item.label))
-          .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
+          .when(Boolean(item.hint), el => el.child(div().flex_none().max_w(112).truncate().text_size(11).text_color(t.muted).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
@@ -214,13 +314,4 @@ export class SidebarMenu {
               .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
       }));
   }
-}
-
-function machinesFromSpaces() {
-  const result = new Map([[null, null]]);
-  for (const space of spaces()) {
-    const name = space.machine ?? null;
-    if (!result.get(name) || space.active) result.set(name, space);
-  }
-  return result;
 }

@@ -1,10 +1,45 @@
-// 4-layer local dev server port detector:
-// 1. Only processes whose live cwd falls inside an open local Space (or its git root).
+// Development servers on this computer and connected Unix machines:
+// 1. Only processes whose live cwd falls inside an open Space (or its git root).
 // 2. Excludes macOS ephemeral ports (>= 49152) and AI agent / IDE / LSP / MCP processes.
 // 3. Deduplicates IPv4/IPv6 listeners on the same (space, port) and infers framework name.
 // 4. Stops processes gracefully via SIGTERM on verified PIDs only.
 
-import { exec, window, notify } from "herdr";
+import { exec, hc, window, notify } from "herdr";
+
+// A Herdr alias is not a DNS name. Only use explicit Ponte targets or the
+// established Mac mini mapping. Never treat a remote loopback as our own.
+export async function localPonteHost(execute = exec) {
+  if (window()?.platform !== 'macos') return null;
+  try {
+    const r = await execute('hostname',['-s'],{timeout:2000});
+    if (r.code === 0 && /(?:^|de)mac-?mini$/i.test(r.stdout.trim())) return 'macmini.sgponte';
+  } catch {}
+  return null;
+}
+
+export async function ponteHost(machine, list = hc) {
+  try {
+    const r = await list(['machine','ls','--json']);
+    if (r.code !== 0) return null;
+    const m = JSON.parse(r.stdout).machines?.find(x => x.name === machine && x.state === 'connected' && !x.temporary);
+    if (!m || m.via) return null;
+    const host = (m.target || '').split('@').pop().toLowerCase();
+    if (host === 'macmini') return 'macmini.sgponte';
+    if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sgponte$/.test(host)) return host;
+  } catch {}
+  return null;
+}
+
+// User-initiated HEAD only. Report the actual HTTP status (including auth
+// challenges and redirects), with no cookies, redirect follow or curl config.
+export async function checkAddress(url, execute = exec) {
+  if (!/^http:\/\/(?:127\.0\.0\.1|\[::1\]|[a-z0-9-]+\.sgponte):\d+$/.test(url)) return 'Unavailable';
+  try {
+    const r = await execute('curl',['-q','-sI','--noproxy','*','--max-time','4','-o','/dev/null','-w','%{http_code}',url],{timeout:5000});
+    if (r.code === 0 && /^[1-5]\d\d$/.test(r.stdout)) return 'HTTP '+r.stdout;
+  } catch {}
+  return 'No response';
+}
 
 const MIN_PORT = 1024;
 const MAX_PORT = 49151;
@@ -15,7 +50,7 @@ const EXCLUDE_CMD = /(?:^|\/|\s)(?:agy|codex|claude|pi|droid|opencode|cursor|zed
 function serverKind(cmd) {
   const [exe, ...args] = cmd.split(/\s+/);
   const name = exe.split('/').pop();
-  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name) && args[0]==='-m' && args[1]==='http.server') return 'Python';
+  if (/^python(?:\d+(?:\.\d+)?)?$/i.test(name) && args[0]==='-m' && args[1]==='http.server') return 'Python';
   if (name==='php' && args[0]==='-S') return 'PHP';
   if (name==='hugo' && args[0]==='server') return 'Hugo';
   const entry = /^(?:node|bun|nodejs)$/.test(name) ? (args.shift() || '').split('/').pop() : name;
@@ -46,10 +81,10 @@ function matchSpace(cwd, spaceRoots) {
   return best;
 }
 
-// `spaceRoots`: [{ spaceId, spaceName, dir }] for local spaces (normalized dirs, deduplicated).
-export async function scanDevPorts(spaceRoots, execute = exec) {
-  if (!spaceRoots.length || window()?.platform === "windows") return [];
-  const r = await execute('lsof', ['-iTCP','-sTCP:LISTEN','-P','-n'], {timeout:4000});
+export async function scanDevPorts(spaceRoots, execute = exec, machine = null, ponte = null) {
+  if (!spaceRoots.length || (!machine && window()?.platform === "windows")) return [];
+  const options = {timeout:machine ? 8000 : 4000,on:machine};
+  const r = await execute('lsof', ['-iTCP','-sTCP:LISTEN','-P','-n'], options);
   if (r.stderr?.trim() || (r.code !== 0 && r.code !== 1)) throw Error('Cannot verify listeners');
   const lsofOut = r.stdout || '';
 
@@ -81,12 +116,8 @@ export async function scanDevPorts(spaceRoots, execute = exec) {
   if (!byPid.size) return [];
   const pidCsv = [...byPid.keys()].join(",");
 
-  // Fetch exact cwd and full command line in parallel.
-  const [cwdRes, psRes] = await Promise.all([
-    execute('lsof', ['-a','-p',pidCsv,'-d','cwd','-Fn'], {timeout:4000}),
-    execute('ps', ['-ww','-p',pidCsv,'-o','pid=,lstart=,command='], {timeout:4000}),
-  ]);
-  if (!cwdRes.stdout || !psRes.stdout) throw Error('Process identity unavailable');
+  const cwdRes = await execute('lsof', ['-a','-p',pidCsv,'-d','cwd','-Fn'], options);
+  if (!cwdRes.stdout) throw Error('Process folders unavailable');
 
   let curPid = null;
   for (const line of (cwdRes.stdout || "").split(/\r?\n/)) {
@@ -96,7 +127,12 @@ export async function scanDevPorts(spaceRoots, execute = exec) {
     }
   }
 
-  for (const line of (psRes.stdout || "").split(/\r?\n/)) {
+  // Only inspect command lines after matching a project directory.
+  const owned = [...byPid.values()].filter(p => matchSpace(p.cwd,spaceRoots));
+  if (!owned.length) return [];
+  const psRes = await execute('ps', ['-ww','-p',owned.map(p => p.pid).join(','),'-o','pid=,lstart=,command='], options);
+  if (!psRes.stdout) throw Error('Process identity unavailable');
+  for (const line of psRes.stdout.split(/\r?\n/)) {
     const m = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d+)\s+(.+)$/.exec(line);
     if (!m) continue;
     const pid = Number(m[1]);
@@ -117,8 +153,8 @@ export async function scanDevPorts(spaceRoots, execute = exec) {
       if (port < MIN_PORT || port > MAX_PORT) continue;
       const host = hosts.has('*') || hosts.has('0.0.0.0') || hosts.has('[::]') ? '*' : hosts.has('127.0.0.1') ? '127.0.0.1' : hosts.has('[::1]') ? '[::1]' : null;
       if (!host) continue;
-      const identity = JSON.stringify([entry.pid,entry.start,entry.cwd,fullCmd,[...hosts].sort(),[...entry.ports.keys()].sort()]);
-      const key = `${owner.spaceId}:${port}`;
+      const identity = machine ? null : JSON.stringify([entry.pid,entry.start,entry.cwd,fullCmd,[...hosts].sort(),[...entry.ports.keys()].sort()]);
+      const key = JSON.stringify([machine,owner.spaceId,port]);
       const existing = dedup.get(key);
       if (existing) {
         existing.pids.push(entry.pid);
@@ -126,11 +162,12 @@ export async function scanDevPorts(spaceRoots, execute = exec) {
         existing.canStop = false;
       } else {
         dedup.set(key, {
-          key,
+          key, machine, cwd:entry.cwd, wildcard:host === '*',
+          ownerDir:owner.anchor ?? owner.dir, projectRoot:owner.checkout ? owner.dir : null,
           port,
           pids: [entry.pid], identities:[identity],
-          canStop:entry.ports.size === 1 && owners.get(port).size === 1 && !/^(?:\S+\/)?workerd\b/.test(fullCmd),
-          ponte:host === '*' ? 'http://macmini.sgponte:' + port : null,
+          canStop:!machine && entry.ports.size === 1 && owners.get(port).size === 1 && !/^(?:\S+\/)?workerd\b/.test(fullCmd),
+          ponte:host === '*' && ponte ? 'http://'+ponte+':' + port : null,
           spaceId: owner.spaceId,
           spaceName: owner.spaceName,
           framework,
@@ -152,6 +189,7 @@ export async function openPortInBrowser(url) {
 }
 
 export async function portsReleased(rows, execute = exec) {
+  if (rows.some(r => r.machine)) return false;
   // Check *all* listeners here. A restarted or unrelated service can take the port.
   const result = await execute('lsof', ['-nP','-iTCP:'+rows.map(r=>r.port).join(','),'-sTCP:LISTEN','-Fp'], {timeout:4000});
   return result.code === 1 && !result.stdout.trim() && !result.stderr.trim();
@@ -159,10 +197,11 @@ export async function portsReleased(rows, execute = exec) {
 
 export async function stopVerified(selected, scan, execute = exec) {
   if (!selected.length) throw Error('No servers selected');
+  if (selected.some(r => r.machine)) throw Error('Remote services are read-only');
   const current = await scan();
   const pids = selected.map(old => {
     const live = current.find(x => x.key === old.key);
-    if (!live?.canStop || !old.canStop || !old.identities[0] || live.identities[0] !== old.identities[0]
+    if (live?.machine || !live?.canStop || !old.canStop || !old.identities[0] || live.identities[0] !== old.identities[0]
         || live.pids.length !== 1 || !Number.isInteger(live.pids[0]) || live.pids[0] <= 1)
       throw Error('Listener changed or shared. Refresh before stopping.');
     return live.pids[0];

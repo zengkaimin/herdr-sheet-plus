@@ -18,7 +18,7 @@ test('task identity keeps meaningful text and explicit names',()=>{
 });
 test('picker filters multiple fields, goes to exact pane and never creates a tab on miss',()=>{
   const calls=[];
-  const Picker = loadView('picker-plus',{...tasks,panes:()=>panes, agents:()=>agents, spaces:()=>[space], terminals:()=>[],shared:()=>[],run:(...a)=>calls.push(a)});
+  const Picker = loadView('picker-plus',{...tasks,focused:()=>null,machines:()=>[],panes:()=>panes, agents:()=>agents, spaces:()=>[space], terminals:()=>[],shared:()=>[],run:(...a)=>calls.push(a)});
   const picker = new Picker(); picker.close=()=>{}; picker.machines=[];
   picker.filter='Demo 登录 feat/UI'; const rows=picker.rows(); assert.equal(rows.length,2);picker.go(rows[1]);
   assert.deepEqual(calls,[['pane.focus',{pane:'p2'}]]);

@@ -1,9 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, nextCommand, openOverlay, props, run, setBadge, setWindowTitle, spaces, theme, updates, window } from "herdr";
+import { agents, checking, focused, keys, layout, machines, nextCommand, openOverlay, props, run, setBadge, setWindowTitle, spaces, theme, updates, window } from "herdr";
+import { connectedAgents, connectedSpaces, withFocusedSpace } from './tasks.js';
 import { readable } from './marks.js';
 import { AgentList, groupedBySpace } from "./agents.js";
-import { activeFilterPill } from "./agent-ui.js";
+import { activeFilterPill, statusCounts } from "./agent-ui.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
@@ -74,9 +75,9 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const machine = spaces().find(s => s.active)?.machine ?? null;
+    const machine = withFocusedSpace(spaces(),focused()).find(s => s.active)?.machine ?? null;
     const label = machine ?? "This computer";
-    const openMachines = () => openOverlay({ mod: "sheet-side-plus", kind: "popup", width: 220, height: 320,
+    const openMachines = () => openOverlay({ mod: "sheet-side-plus", kind: "popup", width: 268, height: 320,
       props: { menu: "machines" } });
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
@@ -103,19 +104,23 @@ export default class SheetSide extends View {
     cx.notify();
   }
 
-  spaceList(t, narrow, mac, width) {
+  spaceList(t, narrow, mac, width, cx) {
     const searchRow = mac && !narrow && !window()?.fullscreen;
-    const allSpaces = spaces();
+    const allSpaces = withFocusedSpace(spaces(),focused());
+    const slots = machines();
+    if (!checking()) this.spaces.syncMachines(slots,cx);
+    const online = connectedSpaces(allSpaces,slots);
+    const current = allSpaces.find(s => s.active);
+    const available = !current || online.includes(current);
     if (!checking()) {
-      const activeSpace = allSpaces.find(s => s.active);
-      const nextTitle = activeSpace ? (activeSpace.branch ? `${activeSpace.name} · ${activeSpace.branch}` : activeSpace.name) : null;
+      const nextTitle = current ? [current.machine,current.name,available ? current.branch : 'Disconnected'].filter(Boolean).join(' · ') : null;
       if (nextTitle !== this.lastTitle) {
         this.lastTitle = nextTitle;
         setWindowTitle(nextTitle);
       }
     }
-    const spaceRows = this.spaces.rows(t, narrow, allSpaces);
-    const active = allSpaces.find(s => s.active)?.id;
+    const spaceRows = this.spaces.rows(t, narrow, allSpaces, width);
+    const active = current?.id;
     if (active !== this.revealed || this.spaces.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;
       this.revealedAt = this.spaces.activeAt;
@@ -129,10 +134,10 @@ export default class SheetSide extends View {
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : h_flex().gap(6).items_center()
           .child("Spaces")
-          .when(allSpaces.length > 0, el => el.child(div().text_color(readable(t.muted,t.chrome,t.foreground)).child(String(allSpaces.length)))))
+          .when(online.length > 0, el => el.child(div().text_color(readable(t.muted,t.chrome,t.foreground)).child(String(online.length)))))
         .mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
+        .when(available, el => el.child(this.button(t, "sheet-new-space", "plus", "New space on " + (current?.machine || "this computer"), () => run("space.new")))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8).pb(6)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
@@ -144,11 +149,13 @@ export default class SheetSide extends View {
         .children(spaceRows));
   }
 
-  agentList(t, narrow, cx) {
-    const list = agents();
-    const urgent = list.filter(a => a.status === 'blocked' || a.status === 'done').length;
+  agentList(t, narrow, cx, width) {
+    const live = () => connectedAgents(agents(),connectedSpaces(spaces(),machines()));
+    const list = live();
+    const actionable = list.filter(a => a.status === 'blocked' || a.status === 'done');
+    const showCounts = width >= 260 && actionable.length > 0;
     if (!checking()) {
-      const badge = urgent > 0 ? String(urgent) : null;
+      const badge = actionable.length ? String(actionable.length) : null;
       if (badge !== this.lastBadge) {
         this.lastBadge = badge;
         setBadge(badge);
@@ -158,7 +165,7 @@ export default class SheetSide extends View {
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "mods/sheet-side-plus/sort.svg",
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
-    const rows = this.agents.rows(t, narrow, cx);
+    const rows = this.agents.rows(t, narrow, cx, width, list);
     const focusedAgent = list.find(a => a.focused)?.address ?? null;
     // Background status changes must not move a manually scrolled list.
     const {edit, editAt} = this.agents;
@@ -171,10 +178,12 @@ export default class SheetSide extends View {
     this.revealedAgent = focusedAgent;
     return v_flex().size_full().min_h(0).text_size(13)
       .when(!narrow, el => el.child(this.heading(t, 'Agents').mx(8).mt(5)
-        .child(h_flex().items_center().gap(4).child(activeFilterPill(t,list)).child(sort))))
+        .child(h_flex().items_center().gap(4)
+          .when(showCounts, el => el.child(statusCounts(t,actionable,'agents',live)))
+          .child(activeFilterPill(t,list,showCounts,width < 200)).child(sort))))
       .when(!narrow && list.length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
-        .child("Agents show up here once they report their status.")))
+        .child(agents().length ? "No agents on connected machines." : "Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).when(!narrow, el => el.pl(8).pr(12)).pb(6)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.agentScroll)
         .children(rows))
@@ -194,8 +203,8 @@ export default class SheetSide extends View {
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);
-      case "agents": return this.agents ? this.agentList(t, narrow, cx) : div().size_full();
-      default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width) : div().size_full();
+      case "agents": return this.agents ? this.agentList(t, narrow, cx, width) : div().size_full();
+      default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width, cx) : div().size_full();
     }
   }
 }

@@ -9,7 +9,7 @@ import {findPreview,identifyPreview} from '../mods/link-opener/slots.js';
 const moduleText=readFileSync('mods/git-sweep/ports.js','utf8').replace(/^import .*$/m,'const window = () => ({platform:"macos"});');
 const {scanDevPorts,stopVerified,portsReleased}=await import('data:text/javascript;base64,'+Buffer.from(moduleText).toString('base64'));
 const roots=[{spaceId:'a',spaceName:'A',dir:'/app'}];
-const scan=(host='*',start='15',cmd='node /app/node_modules/vite/bin/vite.js',extra='')=>scanDevPorts(roots,async (bin,args)=>({code:0,stdout:bin==='ps'?(' 123 Fri Dec 18 11:30:'+start+' 2026 '+cmd+'\n'):args[0]==='-a'?'p123\nn/app\n':'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nnode 123 me 10u IPv4 xxx 0t0 TCP '+host+':3000 (LISTEN)\n'+extra}));
+const scan=(host='*',start='15',cmd='node /app/node_modules/vite/bin/vite.js',extra='')=>scanDevPorts(roots,async (bin,args)=>({code:0,stdout:bin==='ps'?(' 123 Fri Dec 18 11:30:'+start+' 2026 '+cmd+'\n'):args[0]==='-a'?'p123\nn/app\n':'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nnode 123 me 10u IPv4 xxx 0t0 TCP '+host+':3000 (LISTEN)\n'+extra}),null,'macmini.sgponte');
 test('Repos ignores past completion records and reveals one Diff action on hover or expansion',()=>{
   const labels=[];
   const element=()=>{
@@ -22,7 +22,7 @@ test('Repos ignores past completion records and reveals one Diff action on hover
   };
   const Sweep=loadView('git-sweep',{
     div:element,h_flex:element,v_flex:element,svg:element,projectMark:element,readable:()=>'',
-    theme:()=>({}),props:()=>({}),spaces:()=>[],panes:()=>[],resolveSpace:()=>null,
+    theme:()=>({}),props:()=>({}),machines:()=>[],spaces:()=>[],panes:()=>[],resolveSpace:()=>({id:'a',name:'Demo'}),
     shared:key=>{assert.notEqual(key,'sheet.reviews');return [];},
   });
   const view=new Sweep();
@@ -62,11 +62,11 @@ test('real Git uses exact paths with spaces, unicode and glob metacharacters',as
 test('closed and repurposed spaces cannot authorize cached roots',()=>{
   const Sweep=loadView('git-sweep',{home:()=>'/home'});
   const state=new Sweep(), old=[{spaceIds:['a'],top:'/app'}];
-  assert.deepEqual(state.buildLocalRoots([],[],old),[]);
+  assert.deepEqual(state.buildRoots(null,[],[],old),[]);
   const s={id:'a',tabs:[{id:1}]};
-  const roots=state.buildLocalRoots([s],[{tab:1,cwd:'/other'}],old);
+  const roots=state.buildRoots(null,[s],[{tab:1,cwd:'/other'}],old);
   assert.deepEqual(roots.map(r=>[r.dir,r.checkout]),[['/other',false]]);
-  assert.equal(state.buildLocalRoots([s],[{tab:1,cwd:'/app'}],old)[0].checkout,true);
+  assert.equal(state.buildRoots(null,[s],[{tab:1,cwd:'/app'}],old)[0].checkout,true);
 });
 test('listener scope, Ponte and shared processes',async()=>{
   assert.equal((await scan())[0].ponte,'http://macmini.sgponte:3000');assert.equal((await scan('127.0.0.1'))[0].ponte,null);
@@ -89,5 +89,6 @@ test('preview slots never cross tabs, pins or ambiguous pane identities',()=>{
   assert.equal(findPreview(slots,panes,'a','x')[0],'x');assert.equal(findPreview(slots,panes,'a','z')[0],'y');
   assert.equal(findPreview(slots,panes.map(p=>({...p,tab:'b'})),'a','x'),undefined);
   assert.equal(findPreview(slots,panes,'b','x'),undefined);assert.equal(identifyPreview({tab:'a'},slots,panes),null);
-  assert.equal(identifyPreview({tab:'a',before:['one']},slots,panes),'two');
+  assert.equal(identifyPreview({tab:'a',before:['one']},slots,panes),null);
+  assert.equal(identifyPreview({slot:'pending'},{pending:{tab:'a',before:['one']}},panes),'two');
 });

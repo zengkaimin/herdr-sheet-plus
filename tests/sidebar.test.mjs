@@ -33,7 +33,7 @@ test('workspace hints never invent numbers for identical projects',()=>{
   assert.equal(tasks.spaceHints([named('a','Login'),named('b','Docs')]).get('a'),'Login');
   assert.equal(tasks.spaceHints([named('a','#1'),named('b','#2')]).size,0);
   const ps = [pane,{...pane,tab:'tabb',pane:'p2'}];
-  const Picker=loadView('picker-plus',{...tasks,spaces:()=>[b,a],agents:()=>[],terminals:()=>[],shared:()=>[],panes:()=>ps});
+  const Picker=loadView('picker-plus',{...tasks,focused:()=>null,machines:()=>[],spaces:()=>[b,a],agents:()=>[],terminals:()=>[],shared:()=>[],panes:()=>ps});
   const picker=new Picker(); picker.filter='demo';
   assert.deepEqual(picker.rows().filter(r=>r.kind==='ctx').map(r=>r.pane).sort(),['p','p2']);
   assert.ok(picker.rows().every(r=>!r.hint));
@@ -66,7 +66,7 @@ test('the sidebar has one Agents list and ignores the previous view preference',
   }
   const Side=loadView('sheet-side-plus',{
     div:element,h_flex:element,v_flex:element,icon:element,activeFilterPill:element,
-    props:()=>({part:'agents'}),agents:()=>[{address:'pi',status:'blocked'}],
+    ...tasks,spaces:()=>[{id:'a'}],machines:()=>[],props:()=>({part:'agents'}),agents:()=>[{address:'pi',space:'a',status:'blocked'}],
     AgentList:class {rows(){return [];}},ScrollHandle:{new:()=>({})},checking:()=>true,
     groupedBySpace:()=>true,localStorage:{getItem(){throw Error('unexpected view preference');}},
   });
@@ -112,7 +112,7 @@ test('a busy task stays visible through repeated rounds, then appears once in hi
 });
 
 // Exercise the actual view callbacks with no access to live terminals.
-function nameFixture(pane_name=null, label=pane_name || 'Pi · 2') {
+function nameFixture(pane_name=null, label=pane_name || 'Pi · 2', host={}) {
   const src=readFileSync('mods/sheet-side-plus/agents.js','utf8')
     .replace(/^import .*$/gm,'').replace('export const groupedBySpace','const groupedBySpace')
     .replace('export class AgentList','return class AgentList');
@@ -141,9 +141,9 @@ function nameFixture(pane_name=null, label=pane_name || 'Pi · 2') {
     InputState,Input:{new:element},projectMark:element,tailPreviewLine:element,readable:x=>x,agents:()=>live,
     ...tasks,sessionSections,navigationOrder,orderSpaceGroups,sectionOpen,blockKey,
     localStorage:{getItem:()=>null},AgentTailCache:class {get(){return ''; }sync(){}},
-    terminals:()=>[],panes:()=>[],spaces:()=>[],layoutOptions:()=>({}),focused:()=>null,
+    terminals:()=>[],machines:()=>[],panes:()=>[],spaces:()=>[],layoutOptions:()=>({}),focused:()=>null,
     shared:()=> 'grouped',activeOnlyOn:()=>false,setAgentOrder:()=>{},spaceGroupMark:()=>null,groupDivider:element,
-    navShortcutHint:()=>'',rowTint:()=>null,run:(...args)=>calls.push(args)};
+    navShortcutHint:()=>'',rowTint:()=>null,run:(...args)=>calls.push(args),...host};
   const AgentList=new Function(...Object.keys(deps),src)(...Object.values(deps));
   const list=new AgentList(cx,false);
   const draw=(single=true)=>{
@@ -158,6 +158,22 @@ function nameFixture(pane_name=null, label=pane_name || 'Pi · 2') {
   draw();
   return {events,calls,texts,inputs,live,cx,list,draw,click};
 }
+
+test('a blocked offline helper cannot promote its local parent or open an obsolete peek',()=>{
+  const machine={name:'mini',layout:'ready'};
+  const {list,inputs,events,live,cx}=nameFixture(null,'Parent',{
+    machines:()=>[machine],
+    terminals:()=>[{address:'mini/t2',parent:'a',state:'live',status:'blocked',program:{name:'Agent'}}],
+  });
+  inputs[0].lost({},cx);
+  live[0].status='working';
+  const key='helper-a-mini/t2/on_click';
+  events.clear();list.rows({},false,cx);
+  assert.ok(events.has(key));
+  machine.layout='unavailable';
+  events.clear();list.rows({},false,cx);
+  assert.ok(!events.has(key));
+});
 
 test('pencil edits below the project and submits the exact pane name once',()=>{
   const {events,calls,texts,inputs:[input],cx}=nameFixture();
@@ -224,7 +240,7 @@ test('editing an older session preserves its position across status changes and 
   live[0].status='blocked';live[1].status='idle';
   list.rows({},false,cx);
   assert.equal(list.editAt,index);assert.equal(list.edit.input.text,'work in progress');
-  live.shift();list.rows({},false,cx);
+  live.shift();list.rows({},false,{...cx,notify:()=>assert.fail('must not notify in render')});
   assert.equal(list.edit,null);assert.ok(edit.input.released);
   assert.deepEqual(calls,[]);
 });

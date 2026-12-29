@@ -37,3 +37,18 @@ export async function fileDiff(item, file, exec) {
   }
   return output.join('\n') || 'No remaining changes for this file. Refresh Repos.';
 }
+
+export async function scanCheckout({spaceId,spaceName,machine,cwd},exec,current = () => true) {
+  const git = (args,dir) => exec('git',args,{cwd:dir,on:machine,timeout:12000});
+  const location = await git(['rev-parse','--path-format=absolute','--show-toplevel'],cwd);
+  if (!current()) return null;
+  if (location.code !== 0) {
+    if (/not a git repository|不是\s*git\s*(仓库|倉庫|版本库|版本庫)/i.test(location.stderr)) return null;
+    throw Error(location.stderr || 'Cannot find the repository');
+  }
+  const top = location.stdout.replace(/\n$/, '');
+  if (!top) throw Error('Missing Git root');
+  const result = await git(statusArgs,top);
+  if (result.code !== 0) throw Error(result.stderr || 'Cannot read Git status');
+  return {key:JSON.stringify([machine,top]),top,machine,spaceId,spaceName,cwd,at:Date.now(),...parsePorcelain(result.stdout)};
+}

@@ -40,7 +40,9 @@ export function taskLabel(space, tab, pane, agent, terminal) {
   const index = tab?.index ?? tab?.name;
   const ref = pane?.branch || (program?.agent && space?.branch);
   const branch = ref && !['main','master','HEAD','(detached)'].includes(ref) ? ref : '';
-  const suffix = tab?.panes > 1 && pane?.terminal ? pane.terminal : index;
+  const terminalId = space?.machine && pane?.terminal?.startsWith(space.machine+'/')
+    ? pane.terminal.slice(space.machine.length+1) : pane?.terminal;
+  const suffix = tab?.panes > 1 && terminalId ? terminalId : index;
   return [branch || base, suffix].filter(Boolean).join(' · ');
 }
 
@@ -69,11 +71,50 @@ export function nextAgent(list, status, current) {
   return [...list.slice(pos+1), ...list.slice(0,pos+1)].find(a => a.status === status && a.address !== current);
 }
 
+// Removing the active machine can leave every space inactive even though
+// Herdr is displaying a live tab on this computer. Only repair the view.
+export function withFocusedSpace(spaces, focus) {
+  if (!focus?.space || !focus.tab || spaces.some(s => s.active)) return spaces;
+  const current = spaces.find(s => s.id === focus.space && s.tabs?.some(t => t.id === focus.tab && t.active));
+  return current ? spaces.map(s => s === current ? {...s,active:true} : s) : spaces;
+}
+
+// Herdr can retain a disconnected machine's last panes and agent reports.
+// Keep that snapshot out of live counts, search and task navigation.
+export function connectedSpaces(spaces,slots) {
+  const ready = new Set(slots.filter(m => m.layout === 'ready').map(m => m.name));
+  return spaces.filter(s => !s.machine || ready.has(s.machine));
+}
+
+export function connectedAgents(agents,spaces) {
+  const ids = new Set(spaces.map(s => s.id));
+  return agents.filter(a => ids.has(a.space));
+}
+
+// A helper can be on another machine and have no pane of its own.
+export function connectedTerminals(terminals,slots) {
+  const ready = new Set(slots.filter(m => m.layout === 'ready').map(m => m.name));
+  return terminals.filter(k => {
+    const slash = k.address?.indexOf('/');
+    return !(slash > 0) || ready.has(k.address.slice(0,slash));
+  });
+}
+
 export function remember(history, current, live) {
   return [...new Set([current, ...(history || [])])].filter(id => id && live.has(id)).slice(0,64);
 }
 
-export function matches(query, fields) {
+// Keep the meaningful end of long branch names and machine aliases visible.
+export function compactLabel(text, limit = 18) {
+  const chars = Array.from(text || '');
+  if (chars.length <= limit) return text;
+  const head = Math.floor(limit / 2);
+  return chars.slice(0,head).join('') + '…' + chars.slice(head + 1 - limit).join('');
+}
+
+export function matches(query, fields, machine) {
   const haystack = fields.filter(Boolean).join(' ').toLowerCase();
-  return query.trim().toLowerCase().split(/\s+/).every(word => haystack.includes(word));
+  const host = (machine || 'local').toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).every(word =>
+    word.startsWith('@') && word.length > 1 ? host.includes(word.slice(1)) : haystack.includes(word));
 }

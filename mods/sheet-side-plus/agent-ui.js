@@ -3,7 +3,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { checking, hc, shared, setShared, window } from "herdr";
+import { checking, hc, shared, setShared, window, run } from "herdr";
 import { projectMark, readable } from './marks.js';
 
 export const activeOnlyOn = () => shared("agents.activeOnly") === true;
@@ -61,15 +61,15 @@ export function navShortcutHint(index) {
   return mac ? `⇧⌘${index + 1}` : `Ctrl+Shift+${index + 1}`;
 }
 
-export function activeFilterPill(t, list = []) {
+export function activeFilterPill(t, list = [], showCounts = false, compact = false) {
   const on = activeOnlyOn();
   const blocked = list.filter(a => a.status === "blocked").length;
   const done = list.filter(a => a.status === "done").length;
   const working = list.filter(a => a.status === "working").length;
   const kept = list.filter(a => a.status === "idle" && (a.focused || a.pinned)).length;
   const activeCount = blocked + done + working;
-  const dotColor = blocked > 0 ? t.accent : done > 0 ? t.done : working > 0 ? t.working : null;
-  const label = `Active ${activeCount}`;
+  const dotColor = showCounts ? null : blocked > 0 ? t.accent : done > 0 ? t.done : working > 0 ? t.working : null;
+  const label = compact ? String(activeCount) : `Active ${activeCount}`;
   const breakdown = `${blocked} waiting · ${done} done · ${working} working`;
   const filter = on ? 'Show all sessions' : 'Show only active agents';
   return h_flex()
@@ -94,6 +94,29 @@ export function activeFilterPill(t, list = []) {
     })
     .when(Boolean(dotColor), el => el.child(div().size(5).rounded_full().flex_none().bg(on ? t.accent : dotColor)))
     .child(label);
+}
+
+// Use the same compact status marks as the Agents rail. Each count cycles its
+// own live group; a new arrival can't redirect a click to another machine.
+export function statusCounts(t, list, id, getLive, limit = 3) {
+  const labels = {blocked:'waiting',done:'finished',working:'running'};
+  const groups = Object.keys(labels).map(status => ({
+    status, n:list.filter(a => a.status === status).length,
+  })).filter(g => g.n);
+  if (!groups.length) return null;
+  return h_flex().gap(1).items_center().flex_none().children(groups.slice(0,limit).map(({status,n}) => {
+    const tip = 'Go to next ' + labels[status] + ' agent · ' + n;
+    return h_flex().id('summary-'+id+'-'+status).h(21).px(3).gap(1).items_center().rounded(5)
+      .cursor_pointer().text_size(11).text_color(readable(t.muted,t.chrome,t.foreground))
+      .tooltip(tip).accessibility_label(tip).hover(s => s.bg(t.selected))
+      .on_click((_e,cx) => {
+        cx.stop_propagation();
+        const live = getLive().filter(a => a.status === status && a.pane);
+        if (!live.length) return;
+        const target = live[(live.findIndex(a => a.focused) + 1) % live.length];
+        if (target) run('pane.focus',{pane:target.pane});
+      }).child(statusBadge(t,status,true)).child(String(n));
+  }));
 }
 
 // --- Agent live tail preview (event-driven, zero polling) ---
@@ -224,92 +247,77 @@ const HOVER_TTL_MS = 10000;
 export class AgentTailCache {
   constructor(persist) {
     this.persist = persist;
-    this.entries = new Map(); // address -> { text, key, at }
-    this.queued = new Map();  // address -> { status, key, settle }
-    this.inflight = new Set();
-    this.draining = false;
+    this.entries = new Map();
+    this.queued = new Map();
+    this.running = 0;
   }
 
   get(address) {
-    return this.entries.get(address)?.text || "";
+    return this.entries.get(address)?.text || '';
   }
 
-  // Called during render with fresh cx:
-  // Only fetch inline previews for blocked/done agents (working rows stay calm single-line;
-  // hovering any row still fetches lazily via onHover for the tooltip).
+  // Each status transition owns a fresh object, including when a terminal
+  // disappears and returns with the same address and sequence number.
   sync(list, cx) {
-    if (!this.persist || !cx || checking() || window()?.visible === false) return;
+    if (!this.persist || !cx || checking()) return;
     const live = new Set();
+    const visible = window()?.visible !== false;
     for (const a of list) {
       live.add(a.address);
-      const isUrgent = a.status === "blocked" || a.status === "done";
-      if (!isUrgent) continue;
-      const key = `${a.status}:${a.seq ?? 0}`;
-      const cur = this.entries.get(a.address);
-      if (this.inflight.has(a.address)) continue;
-      if (cur?.key === key) continue;
-      this.enqueue(a.address, a.status, key, true, cx);
+      const key = JSON.stringify([a.pane,a.status,a.seq,a.since]);
+      let entry = this.entries.get(a.address);
+      if (entry?.key !== key) {
+        this.queued.delete(a.address);
+        entry = {key,address:a.address,status:a.status};
+        this.entries.set(a.address,entry);
+      }
+      if (visible && !entry.at && (a.status === 'blocked' || a.status === 'done'))
+        this.enqueue(entry,true,cx);
     }
     for (const addr of this.entries.keys()) {
-      if (!live.has(addr)) this.entries.delete(addr);
+      if (live.has(addr)) continue;
+      this.entries.delete(addr);
+      this.queued.delete(addr);
     }
   }
 
-  // Refresh preview lazily on hover for any agent if stale (> 10s).
   onHover(agent, cx) {
-    if (!this.persist || !cx || checking() || !agent) return;
-    const cur = this.entries.get(agent.address);
-    if (cur && Date.now() - cur.at < HOVER_TTL_MS) return;
-    const key = `${agent.status}:${agent.seq ?? 0}`;
-    this.enqueue(agent.address, agent.status, key, false, cx);
+    const entry = this.entries.get(agent?.address);
+    if (!entry || Date.now() - entry.at < HOVER_TTL_MS) return;
+    this.enqueue(entry,false,cx);
   }
 
-  enqueue(address, status, key, settle, cx) {
-    this.queued.set(address, { status, key, settle });
-    if (this.draining || !cx) return;
-    this.draining = true;
-    cx.spawn(async (cx) => {
+  enqueue(entry, settle, cx) {
+    if (entry.busy || this.entries.get(entry.address) !== entry) return;
+    entry.busy = true;
+    this.queued.set(entry.address,{entry,settle});
+    if (this.running >= TAIL_CONCURRENCY) return;
+    this.running++;
+    cx.spawn(async cx => {
       try {
         while (this.queued.size) {
-          const batch = [...this.queued.entries()];
-          this.queued.clear();
-          let i = 0;
-          await Promise.all(Array.from({ length: Math.min(TAIL_CONCURRENCY, batch.length) }, async () => {
-            while (i < batch.length) {
-              const [addr, meta] = batch[i++];
-              await this.fetchOne(addr, meta, cx);
-            }
-          }));
+          const next = this.queued.values().next().value;
+          this.queued.delete(next.entry.address);
+          await this.fetchOne(next.entry,next.settle,cx);
         }
-      } finally {
-        this.draining = false;
-      }
+      } finally { this.running--; }
     });
   }
 
-  async fetchOne(address, { status, key, settle }, cx) {
-    if (this.inflight.has(address)) return;
-    this.inflight.add(address);
+  async fetchOne(entry, settle, cx) {
+    const {address,status} = entry;
+    let text;
     try {
-      const res = await hc(["read", address]);
-      if (res.code === 0) {
-        const text = extractTailLine(res.stdout, status);
-        const prev = this.entries.get(address)?.text ?? "";
-        this.entries.set(address, { text, key, at: Date.now() });
-        if (text !== prev) cx.notify();
-        // One delayed follow-up after status flip in case final terminal lines flushed slightly later.
-        if (settle) {
-          cx.timer.after(1200, (cx) => {
-            const cur = this.entries.get(address);
-            if (!cur || cur.key !== key || this.inflight.has(address)) return;
-            this.enqueue(address, status, key, false, cx);
-          });
-        }
-      }
-    } catch {}
-    finally {
-      this.inflight.delete(address);
-    }
+      const result = await hc(['read',address]);
+      if (result.code === 0) text = extractTailLine(result.stdout,status);
+    } catch {} // An offline machine can drop a read without an exit code.
+    if (this.entries.get(address) !== entry) return;
+    entry.busy = false;
+    entry.at = Date.now();
+    // Keep a successful read from this generation if the settle read failed.
+    const next = text ?? entry.text ?? 'Preview unavailable';
+    if (next !== entry.text) { entry.text = next; cx.notify(); }
+    if (settle) cx.timer.after(1200,cx => this.enqueue(entry,false,cx));
   }
 }
 

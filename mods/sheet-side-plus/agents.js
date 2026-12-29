@@ -1,6 +1,7 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, openOverlay, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, terminals, machines, panes, focused, spaces, hc, run, openOverlay, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { connectedTerminals } from './tasks.js';
 import { projectMark, readable } from './marks.js';
 import { activeOnlyOn, toggleActiveOnly, spaceGroupMark, statusBadge, groupDivider, rowTint, guideColor, navShortcutHint, AgentTailCache, tailPreviewLine } from "./agent-ui.js";
 
@@ -10,7 +11,7 @@ const sections = { blocked: "Waiting", done: "Done", working: "Working", idle: "
 const statusTone = (t, st) => st === "blocked" ? t.accent : t[st] ?? t.muted;
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
 
-import { taskLabel, spaceHints } from './tasks.js';
+import { taskLabel, spaceHints, compactLabel } from './tasks.js';
 import { blockKey, sessionSections, orderSpaceGroups, sectionOpen, navigationOrder } from './sessions.js';
 
 function labelsFor(list, all, workspaces, hints) {
@@ -21,7 +22,7 @@ function labelsFor(list, all, workspaces, hints) {
   return new Map(list.map(a => {
     const label = taskLabel(bySpace.get(a.space) ?? {name:a.space_name}, tabs.get(a.tab), byPane.get(a.pane), a, live.get(a.address));
     const project = [a.space_name,hints.get(a.space)].filter(Boolean).join(' · ');
-    return [a.address, {label,project}];
+    return [a.address, {label,project,machine:bySpace.get(a.space)?.machine}];
   }));
 }
 
@@ -195,7 +196,7 @@ export class AgentList {
         a.pane === edit.pane && (a.pane_name ?? '') === edit.original)) {
       run('pane.rename', {pane:edit.pane, name});
     }
-    cx.notify();
+    cx?.notify();
   }
 
   nameRow(t, a, project, full, indented, status) {
@@ -219,14 +220,14 @@ export class AgentList {
         .child(Input.new(edit.input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground)));
   }
 
-  row(t, a, { label, project }, members, now, byPriority, folded, forced, indented = false, navIdx = -1, single = false, displayState = a.status) {
+  row(t, a, { label, project, machine }, members, now, byPriority, folded, forced, indented = false, navIdx = -1, single = false, displayState = a.status) {
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
       cx.notify();
     };
     const duration = age(Math.max(0, now - (a.since ?? this.changed[a.address].at)));
-    const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+    const host = machine || (a.address.includes("/") ? a.address.split("/")[0] : null);
     const full = byPriority || a.pinned || single;
     if (this.edit?.address === a.address && this.edit.pane === a.pane)
       return this.nameRow(t, a, project, full, indented, displayState);
@@ -239,8 +240,8 @@ export class AgentList {
     const idleRow = displayState === 'idle' && !a.focused && this.hovered !== a.address;
     const tail = this.tails.get(a.address);
     const showTail = Boolean(tail) && (a.status === 'blocked' || a.status === 'done') && !a.focused;
-    const detail = showTask ? label : showTail ? tail : '';
-    const metaTip = [project, label, a.program?.name, duration, machine, shortcut, 'F2 rename tab'].filter(Boolean).join(" · ");
+    const detail = showTail && tail !== title && tail !== label ? tail : '';
+    const metaTip = [project, label, a.program?.name, duration, host, shortcut, 'Right-click for project actions'].filter(Boolean).join(" · ");
     const tip = tail ? `${metaTip}\n${tail}` : metaTip;
     const topLine = h_flex().h(26).gap(5).w_full().min_w(0).items_center()
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none()
@@ -253,7 +254,8 @@ export class AgentList {
           .text_color(idleRow ? readable(t.muted,t.chrome,t.foreground) : t.foreground).child(title))
         .when(full && !named && label !== title && displayState !== 'idle', el => el.child(div().min_w(0).truncate().text_size(11)
           .text_color(readable(t.muted,t.chrome,t.foreground)).child(label))))
-      .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+      .when(Boolean(host) && full && (!this.compact || this.hovered !== a.address), el => el.child(div().max_w(this.compact ? 48 : 68).truncate().text_size(11)
+        .text_color(readable(t.muted,t.chrome,t.foreground)).child(compactLabel(host,this.compact ? 7 : 10))))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).w(24).justify_center().gap(2).flex_none().items_center()
         .text_size(11).text_color(folded ? statusTone(t, helperStatus) ?? t.dim : t.dim)
         .when(!forced, btn => btn.h(18).px(1).rounded(4).cursor_pointer()
@@ -277,13 +279,13 @@ export class AgentList {
             this.togglePin(a, cx);
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13)))))
-      .when(this.hovered !== a.address, el => el.child(div().w(40).flex_none().text_right().text_size(11).text_color(readable(t.dim,t.chrome,t.foreground)).child(duration)))
+      .when(!this.compact && this.hovered !== a.address, el => el.child(div().w(40).flex_none().text_right().text_size(11).text_color(readable(t.dim,t.chrome,t.foreground)).child(duration)))
       .when(displayState !== 'idle', el => el.child(mark(t, displayState, byPriority && !a.pinned)));
     const tint = rowTint(t, displayState, a.focused);
     const inner = v_flex().id(`agent-${a.address}`).px(8).rounded(7).min_w(0)
       .when(indented, el => el.flex_1()).when(!indented, el => el.flex_none())
-      .when(!detail, el => el.h(full ? 30 : 27).justify_center())
-      .when(!!detail, el => el.py(1))
+      .when(!showTask && !detail, el => el.h(full ? 30 : 27).justify_center())
+      .when(showTask || !!detail, el => el.py(1))
       .when(Boolean(tint), el => el.bg(tint))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip(tip)
@@ -297,12 +299,15 @@ export class AgentList {
       })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "menu", kind: "popup", width: 210, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
+        openOverlay({ mod:"sheet-side-plus",kind:"popup",width:250,props:{
+          menu:"agent",space:a.space,pane:a.pane,address:a.address,machine:host,
+        }});
       })
       .on_click(() => run("pane.focus", { pane: a.pane }))
       .child(topLine)
-      .when(!!detail, el => el.child(tailPreviewLine(t, detail, displayState)
-        .when(showTask, line => line.text_size(12).text_color(t.foreground))));
+      .when(showTask, el => el.child(tailPreviewLine(t,label,displayState).text_size(12).text_color(t.foreground)
+        .when(!!detail,line => line.pb(1))))
+      .when(!!detail, el => el.child(tailPreviewLine(t,detail,displayState)));
     if (!indented) return inner;
     return h_flex().flex_none().pl(14).py(0.5).items_stretch()
       .child(div().w(a.focused ? 2 : 1).mr(a.focused ? 3 : 4).flex_none().rounded(1).bg(guideColor(t, displayState, a.focused)))
@@ -345,18 +350,19 @@ export class AgentList {
       .child(svg('mods/workspace-chrome/chevron-'+(expanded ? 'down' : 'right')+'.svg').size(12).flex_none());
   }
 
-  rows(t, rail, cx) {
+  rows(t, rail, cx, width, available = agents()) {
+    this.compact = width < 225;
     this.editAt = -1;
-    const rows = this.buildRows(t, rail, cx);
+    const rows = this.buildRows(t, rail, cx, available);
     // A closed pane or a hidden row must not keep the keyboard.
-    if (this.edit && this.editAt < 0) this.endName(this.edit, cx);
+    if (this.edit && this.editAt < 0) this.endName(this.edit, null);
     return rows;
   }
 
-  buildRows(t, rail, cx) {
-    const all = terminals();
+  buildRows(t, rail, cx, available) {
+    const all = connectedTerminals(terminals(),machines());
     if (this.persist) this.restorePins(all);
-    const list = agents().map(agent => {
+    const list = available.map(agent => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
       if (request.accepted && agent.pinned === request.pinned) {
@@ -426,7 +432,7 @@ export class AgentList {
       setAgentOrder(ordered.map(({ agent }) => agent.address));
       return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
         .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-        .tooltip(`${titles.get(a.address).project} · ${titles.get(a.address).label}`).on_click(() => run("pane.focus", { pane: a.pane }))
+        .tooltip([titles.get(a.address).machine,titles.get(a.address).project,titles.get(a.address).label,a.status].filter(Boolean).join(' · ')).on_click(() => run("pane.focus", { pane: a.pane }))
         .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
         .child(mark(t, a.status, true))));
     }
@@ -469,7 +475,8 @@ export class AgentList {
     const choices = helperChoices();
     return groups.flatMap(group => {
       const { id, spaceId, label, members, state, active, blocks, header:hasHeader = true } = group;
-      const hint = hints.get(spaceId);
+      const host = workspaces.find(w => w.id === spaceId)?.machine;
+      const hint = [host && compactLabel(host,10),hints.get(spaceId)].filter(Boolean).join(' · ');
       const idle = state === 'idle';
       const open = sectionOpen(group, this.idleOpen, this.folded);
       const topState = members.reduce((top, m) => urgency(m.state) > urgency(top) ? m.state : top, null);
@@ -488,7 +495,8 @@ export class AgentList {
           .text_color(idle ? readable(t.muted,t.chrome,t.foreground) : isSpaceActive ? t.foreground : (statusTone(t, state) ?? t.muted))
           .when(Boolean(groupMark), el => el.child(groupMark))
           .child(div().min_w(0).font_medium().truncate().child(label))
-          .when(!!hint, el => el.child(div().max_w(65).truncate().text_size(11).text_color(t.muted).child(hint)))
+          .when(!!hint, el => el.child(div().max_w(86).truncate().text_size(11).text_color(t.muted).child(hint)))
+          .when(!!host, el => el.tooltip([host,label,hints.get(spaceId)].filter(Boolean).join(' · ')))
           .when(byPriority || !open || idle, el => el.child(div().text_color(readable(t.muted,t.chrome,t.foreground)).child(String(members.length))))
           .when(idle && !byPriority, el => el.tooltip('Idle sessions grouped by project'))
           .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
@@ -516,7 +524,8 @@ export class AgentList {
           const key = blockKey(block);
           if (key) {
             const expanded = this.expandedSessions.has(key);
-            children.push(this.sessionHeading(t, block, key, expanded, hints.get(block.spaceId), now));
+            const host = workspaces.find(w => w.id === block.spaceId)?.machine;
+            children.push(this.sessionHeading(t, block, key, expanded, [host,hints.get(block.spaceId)].filter(Boolean).join(' · '), now));
             cursor++;
             if (!expanded) continue;
           }

@@ -6,10 +6,12 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exists, readdir, unlink } from "fs/promises";
-import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, appHome, home, pickFiles, notify } from "herdr";
+import { agents, spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, appHome, home, pickFiles, notify } from "herdr";
 import { ICON_CACHE_DIR, ICON_STORAGE_KEY, cleanDir, fileExt, emptyOverrides, readOverridesRaw, writeOverridesRaw, loadIconOverrides, findIconInDir, cacheIconFromFile } from "./icons.js";
 import { EMOJI, markFill, projectMark, readable } from './marks.js';
-import { spaceHints } from './tasks.js';
+import { spaceHints, compactLabel } from './tasks.js';
+import { agentsByMachine, machineState, stateName } from './machines.js';
+import { statusCounts } from './agent-ui.js';
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -118,6 +120,7 @@ export class SpaceList {
     this.over = null;
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
+    this.lastOnline = new Map();
     this.machinesLoaded = false;
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
@@ -133,7 +136,7 @@ export class SpaceList {
     this.refreshOverrides(cx);
     const initialDirs = this.dueIcons(Date.now(), spaces(), panes());
     if (initialDirs.size) this.refreshIcons(initialDirs, cx);
-    this.refreshMachines(cx);
+    this.syncMachines(machines(),cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
@@ -420,10 +423,19 @@ export class SpaceList {
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
+  syncMachines(slots,cx) {
+    const key = JSON.stringify(slots.map(m => m.name).sort());
+    if (this.machineKey === key) return;
+    this.machineKey = key;
+    this.refreshMachines(cx);
+  }
+
   refreshMachines(cx) {
+    const request = this.machineRequest = {};
     cx.spawn(async cx => {
       try {
         const known = await coreMachines();
+        if (this.machineRequest !== request) return;
         if (known) {
           this.machines = known;
           this.machinesLoaded = true;
@@ -670,7 +682,7 @@ export class SpaceList {
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed, sp, ms, colors) {
+  grouped(t, collapsed, sp, ms, colors, width = 268) {
     const rows = this.ordered(sp, ms);
     const hints = spaceHints(sp);
     let pinnedCluster;
@@ -691,7 +703,7 @@ export class SpaceList {
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
     let before = 0;
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
+    const remote = [...new Set([...rows.map(r => r.w.machine), ...ms.map(m => m.name), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)].filter(Boolean))].sort();
     const loading = m => {
       const layout = ms.find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
@@ -704,51 +716,84 @@ export class SpaceList {
       return rows.map(draw);
     }
     const machineNames = [null, ...remote];
+    const tasks = agentsByMachine(sp,agents());
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
-      const connected = !m || machine?.state === "connected";
-      const rebuilt = this.rebuilt(machine) || !!repair;
-      const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
+      const state = machineState(m,ms,machine);
+      const connected = state === 'ready';
+      const rebuilt = !connected && (this.rebuilt(machine) || !!repair);
+      const pairKey = rebuilt ? JSON.stringify([m,machine.target,machine.via,machine.session,machine.why]) : null;
+      const login = state === 'login' ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
+      const live = tasks.get(m) ?? [];
+      if (m && connected) this.lastOnline.set(m,{at:Date.now(),names:mine.map(r => r.w.name)});
+      const prev = !connected && this.lastOnline.get(m);
+      const lastSeen = prev ? 'Last seen ' + new Date(prev.at).toLocaleString() : '';
+      const summary = ['blocked','done','working'].map((status,i) => {
+        const n = live.filter(a => a.status === status).length;
+        return n && n+' '+['waiting','done','working'][i];
+      }).filter(Boolean).join(' · ');
+      const tip = [m || 'This computer',stateName[state],connected && summary,lastSeen,prev?.names?.join(', '),
+        login && 'Click to manage login'].filter(Boolean).join('\n');
       const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
+        .tooltip(tip).text_color(readable(t.muted,t.chrome,t.foreground))
+        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6))
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => {
-          if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
+          if (!connected && !rebuilt) { run("app.settings", { section: "machines" }); return; }
           folded ? this.folded.delete(m) : this.folded.add(m);
           this.save("machines.folded", [...this.folded]);
           cx.notify();
         })
-        .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
-          .flex_none().size(6).rounded_full().bg(t.working).tooltip("Agents stop when you disconnect. Click for the fix.")
+        .when(connected && machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
+          .flex_none().when(collapsed, e => e.size(6).rounded_full().bg(t.working))
+          .when(!collapsed, e => e.text_color(readable(t.working,t.chrome,t.foreground)).child('Stops on logout'))
+          .tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); })))
         .when(!collapsed, el => el.child(icon))
         .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
-          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
+        .when(!collapsed, el => el.child(div().flex_1().min_w(0).truncate().font_medium().child(m ?? "This computer"))
+          .when(connected && live.length && width >= 200 && machine?.keeps_running_after_logout !== false, el => el.child(
+            statusCounts(t,live,'machine-'+(m ?? ''),() => machineState(m,machines()) === 'ready'
+              ? agentsByMachine(spaces(),agents()).get(m) ?? [] : [],width >= 290 ? 3 : width >= 240 ? 2 : 1)))
+          .when(!connected && !rebuilt, el => el.child(div().flex_none().child(stateName[state])))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
             .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.working : t.muted)
               .hover(s => s.text_color(t.foreground))
-              .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
-              .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
-              .child(repair?.busy ? "Connecting…" : "Connect"))))
+              .tooltip(repair?.error || "The core changed. Re-pairing forgets the old connection and adds this machine again.")
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                if (repair?.busy) return;
+                if (this.confirmPair === pairKey) { this.confirmPair = null; this.reconnect(machine,cx); }
+                else {
+                  this.confirmPair = pairKey;
+                  cx.timer.after(8000,cx => { if (this.confirmPair === pairKey) { this.confirmPair = null; cx.notify(); } });
+                  cx.notify();
+                }
+              })
+              .child(repair?.busy ? "Connecting…" : this.confirmPair === pairKey ? 'Confirm' : 'Re-pair…'))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
-      const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
+      const empty = () => h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ?? "this computer"}`)
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) { before += 1; return [head]; }
+      if (!collapsed && rebuilt) {
+        const prompt = this.confirmPair === pairKey ? [div().px(8).pb(5).text_size(11).text_color(t.foreground)
+          .child('Forget the old connection and pair '+m+' again?')] : [];
+        before += 1 + prompt.length;
+        return [head,...prompt];
+      }
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
         .child(div().text_size(11).text_color(t.working).child("needs a login: run"))
@@ -758,8 +803,10 @@ export class SpaceList {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      if (prev && !collapsed && !login) guidance.push(div().px(8).pb(4).text_size(11).truncate()
+        .text_color(readable(t.muted,t.chrome,t.foreground)).tooltip(tip).child(lastSeen));
+      const items = [cell(head), ...guidance, ...(folded || !connected || rebuilt ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty())])];
+      const first = folded || !connected || rebuilt ? -1 : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
@@ -781,7 +828,7 @@ export class SpaceList {
     };
     const branch = hint === raw || same(raw) || raw === "master" || raw === "main" ? "" : raw;
     const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
+    const where = [repo, compactLabel(branch,16)].filter(Boolean).join(" \u00b7 ");
     return h_flex()
       .flex_auto()
       .min_w(where ? SIDE_MIN : 0)
@@ -790,7 +837,7 @@ export class SpaceList {
       .items_center()
       .text_size(11.5)
       .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip(where).child(where)))
+      .when(Boolean(where), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip([repo,branch].filter(Boolean).join(' · ')).child(where)))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().child(`\u2191${g.ahead}`)))
       .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
@@ -879,7 +926,7 @@ export class SpaceList {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", () => this.menu(w))
-      .tooltip([w.name,hint,w.status].filter(Boolean).join(' · '))
+      .tooltip([w.machine,w.name,hint,w.status].filter(Boolean).join(' · '))
       .child(projectMark(w.id,w.name,t,18,fill))
       .when(!!w.status && w.status !== 'idle', el => el.child(div().absolute().right(2).size(5).rounded_full().bg(tone(t,w.status)))));
   }
@@ -899,7 +946,7 @@ export class SpaceList {
     if (JSON.stringify(prev ?? {}) !== JSON.stringify(next)) setShared("space.icons", next);
   }
 
-  rows(t, collapsed, sp) {
+  rows(t, collapsed, sp, width) {
     const ms = machines();
     const colors = { ...(shared("space.colors") ?? {}) };
     let changed = false;
@@ -942,6 +989,6 @@ export class SpaceList {
     if (!checking() && JSON.stringify(roots) !== JSON.stringify(shared('sheet.projectIds') ?? {})) setShared('sheet.projectIds',roots);
     if (changed) setShared("space.colors", colors);
     if (!checking()) this.syncSharedIcons(sp);
-    return this.grouped(t, collapsed, sp, ms, colors);
+    return this.grouped(t, collapsed, sp, ms, colors, width);
   }
 }

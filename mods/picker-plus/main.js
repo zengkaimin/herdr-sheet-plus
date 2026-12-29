@@ -6,15 +6,15 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { taskLabel, matches, spaceHints } from './tasks.js';
-import { agents, spaces, panes, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, checking } from "herdr";
+import { taskLabel, matches, spaceHints, compactLabel, connectedSpaces, connectedTerminals, withFocusedSpace } from './tasks.js';
+import { agents, focused, spaces, panes, terminals, run, machines, theme, settings, props, closeOverlay, shared, checking } from "herdr";
 
 import { projectMark } from './marks.js';
 
 export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
-    this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
+    this.input = InputState.new({ placeholder: "Find project, task, branch or @machine…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value().trim();
       const rows = this.rows().filter(r => r.kind !== 'head');
@@ -25,17 +25,9 @@ export default class Picker extends View {
     this.at = null;
     this.scroll = 0;
     this.showEarlier = false;
-    this.machines = [];
     this.handle = cx.focus_handle();
     if (checking()) return;
     this.input.focus();
-    cx.spawn(async (cx) => {
-      try {
-        const r = await hc(["machine", "ls", "--json"]);
-        if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => m.state === "connected" && !m.temporary).map((m) => m.name);
-      } catch {}
-      cx.notify();
-    });
   }
 
   // Streaming status changes can reorder results between a keystroke and Enter.
@@ -66,7 +58,8 @@ export default class Picker extends View {
   rows() {
     const f = this.filter.trim().toLowerCase();
     const all = agents();
-    const live = terminals().filter((x) => x.state === "live");
+    const slots = machines(), allSpaces = withFocusedSpace(spaces(),focused());
+    const live = connectedTerminals(terminals(),slots).filter(x => x.state === 'live');
     const teamOf = (addrs) => {
       let n = 0;
       const walk = (a) => live.filter((x) => x.parent === a).forEach((k) => (n++, walk(k.address)));
@@ -78,7 +71,12 @@ export default class Picker extends View {
     const recency = id => recent.includes(id) ? recent.indexOf(id) : Infinity;
     const byPane = new Map(all.map(a => [a.pane,a]));
     const byAddress = new Map(live.map(k => [k.address,k]));
-    const workspaces = spaces(), hints = spaceHints(workspaces);
+    const host = f.split(/\s+/).find(word => word.startsWith('@') && word.length > 1)?.slice(1);
+    const exact = host && slots.find(m => (m.name || 'local').toLowerCase() === host);
+    this.unavailable = exact && exact.layout !== 'ready' ? exact : null;
+    const workspaces = connectedSpaces(allSpaces,slots).filter(s => !exact || (s.machine ?? null) === exact.name);
+    const hints = spaceHints(workspaces);
+    const selected = allSpaces.find(s => s.active);
     const groups = workspaces.map(w => {
       const hint = hints.get(w.id);
       const ctxs = w.tabs.flatMap(ctx => {
@@ -87,7 +85,7 @@ export default class Picker extends View {
           const a = byPane.get(p?.pane);
           const name = taskLabel(w, ctx, p, a, byAddress.get(p?.terminal));
           const branch = p?.branch || w.branch;
-          if (!matches(f, [w.name, hint, ctx.name, name, p?.name, a?.pane_name, a?.title, p?.title, branch, p?.program?.name, a?.program?.name, w.machine])) return null;
+          if (!matches(f, [w.name, hint, ctx.name, name, p?.name, a?.pane_name, a?.title, p?.title, branch, p?.program?.name, a?.program?.name, w.machine],w.machine)) return null;
           return { w, ctx, pane:p?.pane, name, branch, status:a?.status ?? p?.status, here:p?.focused,
             program:p?.program?.name, team:a ? teamOf([a.address]) : 0, rank:recency(p?.pane) };
         }).filter(Boolean);
@@ -110,9 +108,9 @@ export default class Picker extends View {
       if (this.showEarlier || f) quiet.forEach(add);
     }
     if (f) return out;
-    out.push({ kind: "new" });
+    if (!selected || workspaces.includes(selected)) out.push({ kind: "new" });
     out.push({ kind: "space", machine: null });
-    for (const m of this.machines) out.push({ kind: "space", machine: m });
+    for (const m of slots) if (m.name && m.layout === 'ready') out.push({ kind: "space", machine: m.name });
     return out;
   }
 
@@ -129,7 +127,8 @@ export default class Picker extends View {
     if (r.kind === "ctx" && r.pane) run("pane.focus", { pane:r.pane });
     else if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
     else if (r.kind === "new") run("tab.new");
-    else if (r.kind === "space") run("space.new", { machine: r.machine ?? "" });
+    else if (r.kind === "space" && (!r.machine || machines().some(m => m.name === r.machine && m.layout === 'ready')))
+      run("space.new", { machine: r.machine ?? "" });
   }
 
   glyph(t, st) {
@@ -152,7 +151,7 @@ export default class Picker extends View {
     let y = 0;
     rows.forEach((r) => { tops.push(y); y += H[r.kind] ?? 32; });
     const total = y;
-    const height = Math.min(320, this.listHeight ?? 320);
+    const height = Math.max(1,Math.min(320, this.listHeight ?? 320));
     const fixed = total > height;
     const maxScroll = Math.max(0, total - height);
     this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
@@ -161,6 +160,10 @@ export default class Picker extends View {
       if (tops[si] < this.scroll) this.scroll = tops[si];
       if (tops[si] + (H[sel.kind] ?? 32) > this.scroll + height) this.scroll = tops[si] + (H[sel.kind] ?? 32) - height;
     }
+    // Keep the selected machine visible after its group heading scrolls out.
+    const group = sel?.w && rows.findIndex(r => r.kind === 'head' && r.w === sel.w);
+    const location = sel?.w && tops[group] < this.scroll
+      ? [sel.w.machine ? '@'+sel.w.machine : 'This computer',sel.w.name].join(' · ') : '';
     const place = (el, i) =>
       fixed
         ? el.absolute().left(0).right(0).top(tops[i] - this.scroll).bottom(height - (tops[i] + (H[rows[i].kind] ?? 32) - this.scroll))
@@ -180,6 +183,7 @@ export default class Picker extends View {
           .font_semibold()
           .text_color(t.muted)
           .child(badge)
+          .when(!!r.w.machine, el => el.child(div().flex_none().tooltip(r.w.machine).text_color(t.foreground).child('@'+compactLabel(r.w.machine))))
           .child(div().min_w(0).truncate().child(r.w.name))
           .when(!!r.hint, el => el.child(div().max_w(160).truncate().text_size(11.5).text_color(t.muted).child(r.hint)));
       }
@@ -201,7 +205,7 @@ export default class Picker extends View {
       }
       const on = r === sel;
       if (r.kind === "new" || r.kind === "space") {
-        const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space";
+        const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space on this computer";
         return h_flex()
           .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
           .mx(4)
@@ -220,7 +224,7 @@ export default class Picker extends View {
           .child(label);
       }
       const who = [r.name === r.program || r.name.startsWith(r.program+' · ') ? null : r.program,
-        ['main','master'].includes(r.branch) || r.name.startsWith(r.branch+' · ') ? null : r.branch].filter(Boolean).join(' · ');
+        ['main','master'].includes(r.branch) || r.name.startsWith(r.branch+' · ') ? null : compactLabel(r.branch,16)].filter(Boolean).join(' · ');
       const here = r.here;
       return h_flex()
         .id(`pk-${r.pane ?? r.ctx.id}`)
@@ -231,6 +235,7 @@ export default class Picker extends View {
         .gap(9)
         .items_center()
         .cursor_pointer()
+        .tooltip([r.w.machine || 'This computer',r.w.name,r.name,r.branch].filter(Boolean).join(' · '))
         .when(on, (el) => el.bg(t.hover))
         .hover((s) => s.bg(t.hover))
         .on_click(() => this.go(r))
@@ -265,7 +270,12 @@ export default class Picker extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(!sel && pickable.length ? "Selection changed · ↑ ↓ to choose" : "Go to…")).child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground)
+          .child(!sel && pickable.length ? "Selection changed · ↑ ↓ to choose" : location || "Go to…"))
+        .when(fixed && !!sel, el => el.child(div().text_size(11).text_color(t.muted).child((this.at+1)+' / '+pickable.length)))
+        .child(div().id("picker-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
         h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
@@ -279,7 +289,8 @@ export default class Picker extends View {
             cx.notify();
           })
           .h(Math.min(320, total || 40))
-          .when(!rows.length, el => el.child(div().p(10).text_color(t.muted).child('No matching tasks · Esc to cancel')))
+          .when(!rows.length, el => el.child(div().p(10).text_color(t.muted)
+            .child(this.unavailable ? this.unavailable.name + (this.unavailable.layout === 'loading' ? ' · Loading…' : ' · Offline') : 'No matching tasks · Esc to cancel')))
           .min_h(0)
           .mb(6)
           .when(fixed, (el) =>

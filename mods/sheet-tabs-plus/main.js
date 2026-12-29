@@ -1,10 +1,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { agents, terminals, focused, notify, spaces, panes, checking, nextCommand, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { agents, terminals, focused, notify, spaces, panes, machines, checking, nextCommand, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
-import { taskLabel, nextAgent, remember } from './tasks.js';
+import { taskLabel, nextAgent, remember, connectedSpaces, connectedAgents, withFocusedSpace } from './tasks.js';
 const TAB_HEIGHT = 30;
 
 // Black or white text, whichever reads better on a program's background.
@@ -45,13 +45,16 @@ export default class Tabs extends View {
         for (;;) {
           const cmd = await nextCommand();
           if (cmd === 'previousPane') {
-            const pane = this.history?.find(id => id !== focused()?.pane && panes().some(p => p.pane === id));
+            const tabs = new Set(connectedSpaces(spaces(),machines()).flatMap(s => s.tabs.map(t=>t.id)));
+            const live = new Set(panes().filter(p => tabs.has(p.tab)).map(p => p.pane));
+            const pane = (this.history ?? shared('sheet.recentPanes'))?.find(id => id !== focused()?.pane && live.has(id));
             if (pane) run('pane.focus', {pane});
             else notify({title:'No previous pane'});
           }
           if (cmd === 'nextWaiting' || cmd === 'nextDone') {
             const status = cmd === 'nextWaiting' ? 'blocked' : 'done';
-            const target = nextAgent(agents(), status, focused()?.terminal);
+            const live = connectedAgents(agents(),connectedSpaces(spaces(),machines()));
+            const target = nextAgent(live, status, focused()?.terminal);
             if (target) run('pane.focus', {pane:target.pane});
             else notify({title: status === 'blocked' ? 'No other waiting agents' : 'No other finished agents'});
           }
@@ -60,7 +63,7 @@ export default class Tabs extends View {
             const panel = findNode(root, "panel");
             const body = findNode(root, "panel-body");
             const on = panel && !panel.hidden && body?.active === "git-sweep";
-            const space = spaces().find(p => p.active);
+            const space = withFocusedSpace(spaces(),focused()).find(p => p.active);
             this.choosePanel(space, on ? null : "git-sweep", cx);
             cx.notify();
           }
@@ -141,8 +144,13 @@ export default class Tabs extends View {
   // The first space follows the saved layout clicks. Only a space switch
   // restores a panel from the tab row's own store.
   syncPanel(space, panel, body, enabled, cx) {
-    if (!space || !panel) return;
     const now = shownPanel(panel, body);
+    // GPUI can skip rendering a hidden panel altogether. Let Repos detect
+    // the next reveal even when its last rendered frame was still visible.
+    if (this.lastPanel === 'git-sweep' && now !== 'git-sweep' && !checking())
+      setShared('sheet.reposHidden',true);
+    this.lastPanel = now;
+    if (!space || !panel) return;
     const stored = savedPanels()[space.id];
     const intent = shared('sheet.changesIntent');
     if (intent?.space === space.id && Date.now()-intent.at < 5000) {
@@ -156,9 +164,14 @@ export default class Tabs extends View {
       const switching = this.space !== undefined;
       this.space = space.id;
       this.pending = null;
-      // Keep the cross-space Repos panel open when jumping between spaces from it.
-      if (switching && now === "git-sweep") return;
-      const want = enabled.includes(stored) ? stored : null;
+      const resume = shared('sheet.resumeSpace');
+      const restoring = resume?.space === space.id && Date.now() - resume.at < 5000;
+      if (restoring) setShared('sheet.resumeSpace',null);
+      // Explicit machine switches restore the workspace. Ordinary repo jumps keep the list.
+      if (switching && !restoring && now === "git-sweep") return;
+      const want = enabled.includes(stored) || (restoring && stored === 'git-sweep') ? stored : null;
+      if (restoring && want === 'git-sweep' && want === now)
+        setShared('sheet.servicesIntent',{space:space.id,reset:true,at:Date.now()});
       if (switching && want !== now) {
         this.showPanel(want, cx);
         return;
@@ -175,16 +188,30 @@ export default class Tabs extends View {
 
   render(cx) {
     const t = theme();
-    const allSpaces = spaces();
+    const focus = focused();
+    const allSpaces = withFocusedSpace(spaces(),focus);
     const space = allSpaces.find(p => p.active);
+    const state = space?.machine ? machines().find(m => m.name === space.machine)?.layout : 'ready';
+    const online = state === 'ready';
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
-    const current = focused()?.pane;
-    if (!checking() && current && this.history?.[0] !== current) {
+    const current = focus?.pane;
+    if (online && !checking() && current && this.history?.[0] !== current) {
       this.history = remember(this.history ?? shared('sheet.recentPanes'), current, new Set(allPanes.map(p => p.pane)));
-      if (this.history[0] === current) setShared('sheet.recentPanes', this.history);
+      if (this.history[0] === current) {
+        setShared('sheet.recentPanes', this.history);
+        // Keep one return point per machine when a temporary disconnect removes
+        // its panes from the ordinary Back history.
+        const p = allPanes.find(p => p.pane === current);
+        if (p && space?.tabs.some(t => t.id === p.tab)) {
+          const key = JSON.stringify(space.machine ?? null);
+          const last = shared('sheet.lastPanes') ?? {};
+          if (last[key]?.pane !== current || last[key]?.space !== space.id || last[key]?.tab !== p.tab)
+            setShared('sheet.lastPanes',{...last,[key]:{space:space.id,tab:p.tab,pane:current}});
+        }
+      }
     }
     const live = new Map(terminals().map(k => [k.address, k]));
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
@@ -239,9 +266,9 @@ export default class Tabs extends View {
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
-      const showClose = this.hoverTab === c.id && !squeeze && !this.pressed;
+      const showClose = online && this.hoverTab === c.id && !squeeze && !this.pressed;
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 9).gap(5).rounded_t(7).items_center().flex_none().text_size(12)
-        .tooltip(name)
+        .tooltip([space?.machine,name].filter(Boolean).join(' · '))
         .on_hover((over,cx) => {
           if (over) this.hoverTab = c.id;
           else if (this.hoverTab === c.id) this.hoverTab = null;
@@ -251,13 +278,13 @@ export default class Tabs extends View {
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18)))))
         .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
         .text_color(ink)
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
+        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (online && e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
-          if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
+          if (online && from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
           else if (from === c.id) run("tab.select", { id: c.id });
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        .when(online, el => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); }))
         .when(!squeeze || Boolean(program?.icon), el => el.child(h_flex().size(16).flex_none().items_center().justify_center()
           .when(showClose, slot => slot.child(h_flex().id(`close-${c.id}`).size(16).items_center().justify_center().rounded(4)
             .cursor_pointer().text_color(programSheet ? closeInk : t.muted).hover(s => s.bg(t.selected).text_color(t.foreground))
@@ -269,8 +296,8 @@ export default class Tabs extends View {
             .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14)))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
-        .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(c.status === "blocked" ? t.accent : t.done)));
+        .when(online && !squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(online && !squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(c.status === "blocked" ? t.accent : t.done)));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         // A rename or status dot on this or an earlier tab can push the active one out.
@@ -282,10 +309,10 @@ export default class Tabs extends View {
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     this.syncPanel(space, panel, body, enabled, cx);
     const reposSummary = shared("repos.summary");
-    const reposDot = reposSummary?.errors ? t.ansi1 : (reposSummary?.ports ?? 0) > 0
-      ? t.done
-      : (reposSummary?.dirty ?? 0) > 0
-        ? t.working
+    const reposDot = reposSummary?.errors ? t.ansi1 : (reposSummary?.dirty ?? 0) > 0
+      ? t.working
+      : (reposSummary?.ports ?? 0) > 0
+        ? t.done
         : null;
     const reposTip = ['Repos',
       reposSummary?.at ? reposSummary.dirty+' repos with changes or sync issues · '+reposSummary.ports+' ports' : null,
@@ -324,7 +351,10 @@ export default class Tabs extends View {
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
-        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        .when(online, el => el.child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        .when(!online,el => el.child(div().id('tab-disconnected').px(6).py(4).rounded(5).text_color(t.muted).text_size(11)
+          .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(space?.machine + ' · Manage machines')
+          .on_click(()=>run('app.settings',{section:'machines'})).child(state === 'loading' ? 'Loading…' : 'Offline'))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/sheet-tabs-plus/files.svg")))
